@@ -1,0 +1,155 @@
+use crate::{
+    config::Settings,
+    geocode::{GeocodeCache, ReqwestTransport, ReverseGeocoder, ThreadSleeper},
+    meta, plan, scan,
+};
+use chrono::{DateTime, Local, NaiveDateTime};
+use rayon::prelude::*;
+use std::path::{Path, PathBuf};
+
+pub struct FileSystemStore;
+
+impl plan::PlanFileStore for FileSystemStore {
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn hash(&self, path: &Path) -> Option<String> {
+        meta::sha256(path).ok()
+    }
+
+    fn same_file(&self, left: &Path, right: &Path) -> bool {
+        left == right || same_file::is_same_file(left, right).unwrap_or(false)
+    }
+}
+
+pub fn build_archive(
+    source: &Path,
+    target: &Path,
+    options: &plan::ArchiveOptions,
+    settings: &Settings,
+) -> anyhow::Result<plan::BuiltPlan> {
+    let files = scan::collect(source, Some(target))?;
+    let entries = load_entries(&files, options.sidecars);
+    let cities = resolve_cities(&entries, settings, options.offline)?;
+    plan::plan_archive(source, target, &entries, options, &cities, &FileSystemStore)
+}
+
+pub fn build_dedup(root: &Path, settings: &Settings) -> anyhow::Result<plan::BuiltPlan> {
+    let files = scan::collect(root, None)?;
+    let entries = load_entries(&files, false);
+    let cities = resolve_cities(&entries, settings, settings.archive.offline)?;
+    plan::plan_dedup(
+        root,
+        &entries,
+        &plan::DedupOptions::default(),
+        &cities,
+        &FileSystemStore,
+    )
+}
+
+pub fn load_entries(files: &[PathBuf], include_sidecars: bool) -> Vec<plan::MediaEntry> {
+    files
+        .into_par_iter()
+        .map(|path| plan::MediaEntry {
+            path: path.clone(),
+            metadata: meta::read_metadata(path).ok(),
+            hash: meta::sha256(path).ok(),
+            modified: modified_time(path),
+            sidecar_sources: if include_sidecars {
+                sidecar_sources(path)
+            } else {
+                Vec::new()
+            },
+        })
+        .collect()
+}
+
+fn sidecar_sources(path: &Path) -> Vec<PathBuf> {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return Vec::new();
+    };
+    [
+        path.with_file_name(format!("{name}.xmp")),
+        path.with_extension("AAE"),
+        path.with_file_name(format!("{name}.json")),
+    ]
+    .into_iter()
+    .filter(|path| path.is_file())
+    .collect()
+}
+
+fn modified_time(path: &Path) -> Option<NaiveDateTime> {
+    let modified = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()?;
+    Some(DateTime::<Local>::from(modified).naive_local())
+}
+
+fn resolve_cities(
+    entries: &[plan::MediaEntry],
+    settings: &Settings,
+    offline: bool,
+) -> anyhow::Result<plan::CityContext> {
+    let mut cache = GeocodeCache::load(crate::geocode::cache_path().as_deref());
+    let mut context = plan::CityContext::default();
+    if offline {
+        return Ok(context);
+    }
+    let transport = ReqwestTransport::default();
+    let mut sleeper = ThreadSleeper;
+    let mut geocoder = ReverseGeocoder::new(settings, &transport, &mut cache, &mut sleeper);
+    for entry in entries {
+        let Some(metadata) = entry.metadata.as_ref() else {
+            continue;
+        };
+        let Some(lat) = metadata.lat else {
+            continue;
+        };
+        let Some(lon) = metadata.lon else {
+            continue;
+        };
+        let city = geocoder.reverse_city(lat, lon);
+        if let Some(city) = city.as_ref() {
+            if let Some(datetime) = metadata.datetime {
+                context.timeline.push((datetime, city.clone()));
+            }
+        }
+        context.city_by_path.insert(entry.path.clone(), city);
+    }
+    cache.save(crate::geocode::cache_path().as_deref())?;
+    context.timeline.sort_by_key(|entry| entry.0);
+    Ok(context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::tempdir;
+
+    #[test]
+    fn modified_time_uses_local_wall_clock() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        std::fs::write(&path, b"photo").unwrap();
+        let expected = chrono::Local.with_ymd_and_hms(2026, 3, 1, 3, 0, 0).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(expected.into()))
+            .unwrap();
+        assert_eq!(modified_time(&path), Some(expected.naive_local()));
+    }
+
+    #[test]
+    fn sidecar_candidates_use_full_photo_filename() {
+        let dir = tempdir().unwrap();
+        let photo = dir.path().join("IMG_0002.dng");
+        std::fs::write(&photo, b"photo").unwrap();
+        std::fs::write(dir.path().join("IMG_0002.dng.xmp"), b"xmp").unwrap();
+        std::fs::write(dir.path().join("IMG_0002.AAE"), b"aae").unwrap();
+        std::fs::write(dir.path().join("IMG_0002.xmp"), b"wrong").unwrap();
+        assert_eq!(sidecar_sources(&photo).len(), 2);
+        assert!(sidecar_sources(&photo).contains(&dir.path().join("IMG_0002.dng.xmp")));
+        assert!(sidecar_sources(&photo).contains(&dir.path().join("IMG_0002.AAE")));
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "photo_sort_city"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:rfd", "dep:open"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+directories = "6"
+eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard", "links"] }
+kamadak-exif = "0.6"
+open = { version = "5", optional = true }
+rayon = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "socks", "json", "gzip", "system-proxy"] }
+rfd = { version = "0.18", optional = true }
+same-file = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
