@@ -32,7 +32,7 @@ pub fn build_archive(
     settings: &Settings,
 ) -> anyhow::Result<plan::BuiltPlan> {
     validate_proxy_settings(&settings.proxy)?;
-    let copy = options.copy || source_is_read_only(source)?;
+    let copy = archive_copies(options.copy, source_is_read_only(source).ok());
     let files = scan::collect(source, Some(target))?;
     let entries = load_entries(&files, options.sidecars);
     let cities = resolve_cities(&entries, settings, options.offline)?;
@@ -140,6 +140,10 @@ fn source_is_read_only(source: &Path) -> anyhow::Result<bool> {
     Ok(metadata.permissions().readonly())
 }
 
+fn archive_copies(options_copy: bool, readonly_probe: Option<bool>) -> bool {
+    options_copy || readonly_probe == Some(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +177,16 @@ mod tests {
     }
 
     #[test]
-    fn readonly_source_forces_copy_in_archive_plan() {
+    fn archive_copy_decision_covers_probe_results() {
+        assert!(!archive_copies(false, None));
+        assert!(!archive_copies(false, Some(false)));
+        assert!(archive_copies(false, Some(true)));
+        assert!(archive_copies(true, Some(false)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_unix_source_forces_copy_in_archive_plan() {
         let dir = tempdir().unwrap();
         let source = dir.path().join("source");
         let target = dir.path().join("target");

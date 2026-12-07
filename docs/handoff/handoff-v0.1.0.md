@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-07
-状态：**第 5 轮 GUI 修复（G7 / G8）已追加到 dev 工作区，等待 Claude 提交、推送并独立桌面复验**
+状态：**第 6 轮 CI 修复（serde_json audit / Windows readonly 测试）已追加到 dev 工作区，等待 Claude 提交、推送并复验 CI**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -13,8 +13,8 @@
 | `cargo fmt --all -- --check` | PASS（最后一次已在完整验证阶段复跑） |
 | `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS |
 | `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS |
-| `cargo test --offline --all-features` | PASS，77 tests / 0 failed / 0 ignored |
-| `cargo test --offline --no-default-features` | PASS，65 tests / 0 failed / 0 ignored |
+| `cargo test --offline --all-features` | PASS，78 tests / 0 failed / 0 ignored |
+| `cargo test --offline --no-default-features` | PASS，66 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
 | `HOME="$(mktemp -d)" scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed；只使用脚本生成的临时文件和临时 HOME |
 | `git diff --check` | PASS |
@@ -49,6 +49,15 @@ GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / �
 
 移除了 App 里分散的 `copy` / `infer_city` / `use_mtime` / `offline` / `sidecars` 布尔字段；不存在第二条 UI 选项写入路径。
 
+## 第 6 轮 CI 修复状态
+
+| # | 状态 | 修法与验证边界 |
+|---|---|---|
+| serde_json audit | 已实现并本机验证 | `cargo update -p serde_json` 把 Cargo.lock 从 `1.0.156` 升到 `1.0.157`。本机 `cargo-audit audit` 扫描 483 个依赖：security vulnerabilities 为 0；只剩 4 个 allowed warnings（chrono 与 zbus 系列 unmaintained）。RUSTSEC-2026-0650 / RUSTSEC-2026-0649 不再出现。 |
+| Windows readonly 测试 | 已实现并单元验证；Windows 真机验证依赖 CI | `pipeline::build_archive` 现在把两件事分开：`source_is_read_only` 只做文件系统探测，新的 `archive_copies` 只做「复制选项 / 探测结果 → 是否强制复制」决策。决策输入是 `Option<bool>`：`Some(false)` 可写、`Some(true)` 只读、`None` 探测失败或语义未知；`archive_copy_decision_covers_probe_results` 覆盖这三类输入以及显式 `--copy`。只有 `Some(true)` 或 `--copy` 强制复制，`None` 按可写处理。原来的目录权限效果测试改名 `readonly_unix_source_forces_copy_in_archive_plan` 并加 `#[cfg(unix)]`，避免把 Unix mode 位语义硬套到 Windows。 |
+
+Windows 的真机行为没有在本机验证；这次改动在代码层面的保证是：决策逻辑不接触文件系统，可在所有平台运行同一组注入测试；文件系统语义测试只编译和运行在 Unix。Windows CI 会实际编译并运行去掉 Unix 效果测试后的套件。Windows 常规目录不使用 Unix 目录写位，当前探测不能把它识别为只读，因此不强制复制；用户需要显式 `--copy`。
+
 ## 第 4 轮 GUI / F27 处理状态
 
 | # | 状态 | 修法与位置 |
@@ -73,11 +82,11 @@ GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / �
 - `error(reason)`：Scanning / Executing → Failed。
 - `mode_switched`：Idle / Planned / Confirming / Finished / Cancelled / Failed → Idle；Scanning / Executing 拒绝迁移。
 
-### 第 5 轮验证补充
+### 第 5 / 6 轮验证补充
 
 - `cargo build --release --offline` PASS。
 - `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` PASS，21 passed / 0 failed；只使用脚本生成的临时文件和临时 HOME。
-- `cargo fmt --all -- --check`、两条 clippy、`cargo test --offline --all-features`（77）和 `cargo test --offline --no-default-features`（65）均 PASS。
+- 第 6 轮复跑：`cargo fmt --all -- --check`、两条 clippy、`cargo test --offline --all-features`（78）和 `cargo test --offline --no-default-features`（66）均 PASS；`git diff --check` PASS。
 
 ### 第 2 轮审查项处理
 
@@ -121,18 +130,19 @@ GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / �
 
 ## 已知不工作
 
-- 当前没有已确认的不工作路径。无显示环境运行 `--gui` 会按 CLI 错误退出，这是预期；不是 GUI 行为验证。
+- Windows 上常规只读源目录不会强制复制；用户需手动加 `--copy`。这是当前探测语义的平台限制，不是测试或文档遗漏。
+- 无显示环境运行 `--gui` 会按 CLI 错误退出，这是预期；不是 GUI 行为验证。
 
 ## 风险
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
-- 只读卷判定依赖 metadata `readonly()`；不同平台 / 挂载方式对只读的表达可能不一致，最终仍以复制执行保护数据。
+- Unix 只读目录判定依赖 mode 位；Windows 常规目录不能靠同一语义识别，当前会按可写处理并保留源文件路径的移动方案。Windows 用户对只读源需要显式 `--copy`；只读挂载 / ACL 的表达仍需后续观察。
 - 上一轮 QuickTime / MakerNote 解析风险未变；因 `meta.rs` 未改，Claude 可继续信任第 2 轮真实库结果，但如需最终发布可复跑。
 
 ## 回滚点
 
-- 第 3 至 5 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 6 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
