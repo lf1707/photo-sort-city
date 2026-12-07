@@ -1,0 +1,27 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local secrets and per-machine config
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
+._*
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# AI agent / tool state (operational, never committed)
+.omc/
+.claude/settings.local.json
+graphify-out/
+
+# Local release staging
+/dist/

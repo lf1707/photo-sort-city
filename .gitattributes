@@ -1,0 +1,16 @@
+# Normalize line endings: LF in the repository, native on checkout for text.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Windows users must not get a shell script with CRLF.
+*.sh text eol=lf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.jpeg binary

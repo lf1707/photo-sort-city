@@ -1,0 +1,82 @@
+# One-way backup mirror: GitHub (primary) -> GitLab (backup).
+#
+# Keeps gitlab/dev, gitlab/main and all tags in sync after every push. The
+# GitLab copy is a standby only: every release decision is made on GitHub.
+#
+# Requires the repository secret GITLAB_MIRROR_TOKEN (a GitLab PAT with
+# write_repository scope). When it is not configured the job skips itself.
+#
+# Safety: branches are force-synced (the mirror must follow GitHub exactly);
+# tags are pushed WITHOUT force, so a moved or reused tag fails loudly instead
+# of silently overwriting an immutable GitLab tag.
+
+name: mirror
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITLAB_MIRROR_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+    steps:
+      - name: Skip when mirror token is not configured
+        if: env.GITLAB_MIRROR_TOKEN == ''
+        run: |
+          echo "[mirror] GITLAB_MIRROR_TOKEN is not set; skipping GitLab backup mirror."
+          echo "[mirror] Add a GitLab PAT (write_repository) as a repository secret to enable mirroring."
+      - uses: actions/checkout@v4
+        if: env.GITLAB_MIRROR_TOKEN != ''
+        with:
+          fetch-depth: 0
+      - name: Push branches and tags to GitLab
+        if: env.GITLAB_MIRROR_TOKEN != ''
+        run: |
+          git remote add gitlab \
+            "https://oauth2:${GITLAB_MIRROR_TOKEN}@gitlab.com/lf1707/photo-sort-city.git"
+
+          # Push each ref separately so a missing branch does not block the
+          # remaining refs or the tag sync.
+          for ref in main dev; do
+            if git rev-parse --verify --quiet "refs/remotes/origin/${ref}" >/dev/null; then
+              git push --force gitlab \
+                "refs/remotes/origin/${ref}:refs/heads/${ref}"
+            else
+              echo "[mirror] origin/${ref} not found; skipping."
+            fi
+          done
+
+          set +e
+          git push gitlab --tags
+          tag_push_status=$?
+          set -e
+          if [ "$tag_push_status" -eq 0 ]; then
+            exit 0
+          fi
+
+          # Git rejects a normal push when the tag already exists, even if it
+          # points to the same commit. Treat an identical target as success;
+          # any moved or reused tag still fails the mirror loudly.
+          mirror_is_current=1
+          while IFS= read -r tag; do
+            local_target=$(git rev-parse "refs/tags/${tag}^{commit}")
+            remote_target=$(git ls-remote gitlab "refs/tags/${tag}" | \
+              awk -F '\t' -v peeled="refs/tags/${tag}^{}" '$2 == peeled {print $1}')
+            if [ -z "$remote_target" ]; then
+              remote_target=$(git ls-remote gitlab "refs/tags/${tag}" | \
+                awk -F '\t' -v ref="refs/tags/${tag}" '$2 == ref {print $1}')
+            fi
+            if [ "$remote_target" != "$local_target" ]; then
+              echo "[mirror] tag mismatch: ${tag} GitLab=${remote_target:-missing} GitHub=${local_target}"
+              mirror_is_current=0
+            fi
+          done < <(git tag -l)
+          exit "$mirror_is_current"

@@ -1,0 +1,115 @@
+# Reusable verification checks: formatting, clippy, secret scan, dependency
+# audit, and the test suite on all three desktop platforms.
+#
+# Called by ci.yml (branch pushes / pull requests) and release.yml (tags), so
+# both paths run the identical gate set. A release cannot be published unless
+# every job here passes on the tagged commit.
+#
+# Each platform runs the suite twice:
+#   --no-default-features : pure command-line build, no GUI dependencies
+#   --all-features        : full build including the egui GUI
+# Unit tests must not need a display or network access.
+
+name: checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # System libraries the egui/winit/rfd stack needs at build time on Linux.
+  LINUX_GUI_DEPS: >-
+    libgtk-3-dev
+    libx11-dev
+    libxcursor-dev
+    libxrandr-dev
+    libxi-dev
+    libxkbcommon-dev
+    libgl1-mesa-dev
+
+jobs:
+  lint:
+    name: lint (fmt + clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LINUX_GUI_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+      - name: clippy (all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: clippy (no default features)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+  secrets:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the scan covers every commit reachable from the ref,
+          # not just the commits in this push.
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAK_ENABLE_COMMENTS: "false"
+
+  dependency-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-audit
+      # Fails on any known vulnerability in Cargo.lock. Fix by updating the
+      # dependency; do not silence advisories without a review record.
+      - run: cargo audit
+
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.features }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+          - windows-latest
+        features:
+          - --no-default-features
+          - --all-features
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LINUX_GUI_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+      - name: Unit and integration tests
+        run: cargo test --all-targets ${{ matrix.features }}
+      - name: Binary starts and reports its version
+        shell: bash
+        run: |
+          bin="target/debug/photo_sort_city"
+          [ "${{ matrix.os }}" = "windows-latest" ] && bin="${bin}.exe"
+          cargo build ${{ matrix.features }}
+          "$bin" --version
+          "$bin" --help > /dev/null

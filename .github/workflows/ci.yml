@@ -1,0 +1,27 @@
+# Primary CI: runs the shared verification checks on branch pushes and pull
+# requests. Release tags are validated by release.yml, which calls the same
+# checks.yml, so no commit is published without passing the identical gate set.
+
+name: ci
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+    # "v*" tags are handled by release.yml (which runs checks.yml first).
+    tags-ignore:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same ref supersedes the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
