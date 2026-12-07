@@ -14,7 +14,8 @@
 |---|---|---|
 | 写代码 | ✅ | ❌ 不改应用源码、测试、依赖 |
 | 审查 | ❌ 不自批 | ✅ 独立审查 + 自己跑验证 |
-| 推 `dev` | ✅ 独占 | ❌ |
+| `dev` 上的内容 | ✅ 独占:所有代码和文档改动都由 Codex 写 | ❌ 不改内容 |
+| 提交 / 推送 `dev` | 手动会话:✅ 自己提交<br>沙盒里的自动会话:❌ 做不到(沙盒不许写 `.git`) | 自动会话:✅ **代为执行**纯机械的 `git add` / `git commit` / `git push origin dev`,并把 CI 结果反馈给 Codex |
 | 推 `main` / 打 tag / 发 Release | ❌ | ✅ 独占 |
 | 发布闸门 | — | **必须拿到用户的验收授权**才能打正式 tag |
 
@@ -26,26 +27,35 @@
 
 ### Claude 可以写
 
-`AGENTS.md` `LICENSE` `.github/` `scripts/release_*` `packaging/` `reference/`
+`AGENTS.md` `LICENSE` `.github/` `scripts/release_*` `scripts/review/` `packaging/` `reference/`
 `docs/`(交接稿、审查报告、发布记录)。
+
+`scripts/review/` 里的脚本是审查用的行为探针,Codex 交付前也要自己跑(见交接稿「审查后补充」)。
 
 超出各自范围的改动需要先在 issue/交接记录里提出,由对方落地。
 
 ## Codex 的工作流
 
 1. 从 `dev` 开始工作(`git switch dev`;首次则 `git switch -c dev`)。
-2. 按 `docs/plans/v0.1.0-codex-handoff.md` 实现,每个逻辑单元一个 commit,带测试。
-3. 本地验证矩阵全绿(见交接稿「验证矩阵」)。
-4. `git push origin dev`,等 `dev` 上的 CI 全绿。CI 红了就修,不许绕过。
-5. 写 `docs/handoff/handoff-vX.Y.Z.md` 并推到 `dev`:dev SHA、CI run 链接、测试证据、
-   已知差距、风险、回滚点。
-6. 停下,通知 Claude。**到此为止。**
+2. 按 `docs/plans/v0.1.0-codex-handoff.md` 实现,每个逻辑单元一个 commit,带测试
+   (沙盒里的自动会话无法 commit,则按逻辑单元整理好改动,由 Claude 代为提交)。
+3. 交付前先跑 `scripts/review/behavior_probe.sh`,全绿才算做完。
+4. 本地验证矩阵全绿(见交接稿「验证矩阵」)。
+5. 把改动留在 `dev` 工作区。
+   - 手动会话(能写 `.git`):自己 `git commit`、`git push origin dev`,等 `dev` 上的 CI 全绿。
+   - 自动会话(`codex exec`,沙盒不许写 `.git`):**不要尝试提交或推送**,也不要反复申请提权。
+     写完交接记录后停下;Claude 代为提交、推送并把 CI 结果反馈给你,CI 红了就修到绿。
+6. 写 `docs/handoff/handoff-vX.Y.Z.md`:改动摘要、测试证据、已知差距、风险、回滚点
+   (dev SHA 和 CI 链接由提交的人补)。
+7. 停下,通知 Claude。**到此为止。**
 
 ### Codex 禁止
 
 - `git push origin main`、创建/移动/删除 tag、创建 GitHub Release、改分支保护。
 - 在 CI 红的情况下声明完成;`test.skip`、`#[ignore]`、`todo!()`、`unimplemented!()`、
   占位实现当作进度。
+- 把没真正运行过的路径写成「已实现」。交接记录必须分三栏:**已实现并验证 / 未实现 / 已知不工作**;
+  「验证」指实际跑过命令并看到结果,不是编译通过。
 - 为了让测试过而改小断言或删测试;测试坏了修测试来源,不 skip。
 - 提交任何密钥、真实照片、真实 GPS 坐标、个人绝对路径(见下「公开仓库卫生」)。
 - 任何会触碰到用户真实照片库的操作:测试和示例只准用临时目录里代码合成的文件。

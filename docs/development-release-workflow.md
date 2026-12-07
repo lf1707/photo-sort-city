@@ -16,15 +16,20 @@
 
 Git 引用是单一所有者的动作:
 
-- **`dev`**:Codex 独占(创建、提交、推送、force-with-lease 仅限自己刚推的分支且需在交接记录说明)。
+- **`dev` 上的内容**:Codex 独占(所有代码和文档改动都由 Codex 写;Claude 不改内容)。
+- **`dev` 的提交与推送**:手动 Codex 会话自己提交推送。`codex exec` 自动会话运行在沙盒里,
+  沙盒不允许写 `.git`,所以由 Claude **代为执行纯机械的** `git add` / `git commit` /
+  `git push origin dev`(不改任何内容),并把 CI 结果反馈给 Codex。这是一条成文的例外,
+  不改变「内容归 Codex」的所有权。
 - **`main`、所有 tag、GitHub Release**:Claude 独占。Codex 不得推送、创建、移动、删除。
 - Claude 不修改应用源码;审查发现的问题一律打回 Codex 修。
 
 ## 开发流程(Codex)
 
 1. 在 `dev` 上按 `docs/plans/<version>-codex-handoff.md` 实现,每个逻辑单元一个 commit,带测试。
-2. 本地验证矩阵(见交接稿)全绿。
-3. `git push origin dev`,等 `ci` 工作流在 `dev` 上全绿。红了就修,不绕过。
+2. 本地验证矩阵(见交接稿)全绿;`scripts/review/behavior_probe.sh` 全绿。
+3. 手动会话:`git push origin dev`,等 `ci` 工作流在 `dev` 上全绿。红了就修,不绕过。
+   自动会话(`codex exec`,沙盒内):改动留在工作区,由 Claude 代为提交推送并回报 CI 结果。
 4. 写 `docs/handoff/handoff-vX.Y.Z.md` 并推到 `dev`。
 5. 通知 Claude,停止。
 
