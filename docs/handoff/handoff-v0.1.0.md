@@ -1,63 +1,139 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-07
-状态：**第 2 轮第四次续跑完成，等待 Claude 提交 `dev`、推送并复审**
+状态：**第 5 轮 GUI 修复（G7 / G8）已追加到 dev 工作区，等待 Claude 提交、推送并独立桌面复验**
+基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
 
-以下命令都在本机 macOS arm64 / rustc 1.100.1 实际运行并看到结果：
+以下命令在本机 macOS arm64 / rustc 1.100.1 实际运行并看到结果：
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS |
+| `cargo fmt --all -- --check` | PASS（最后一次已在完整验证阶段复跑） |
 | `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS |
 | `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS |
-| `cargo test --offline --all-features` | PASS，49 tests / 0 failed / 0 ignored |
-| `cargo test --offline --no-default-features` | PASS，49 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline --no-default-features` | PASS |
+| `cargo test --offline --all-features` | PASS，77 tests / 0 failed / 0 ignored |
+| `cargo test --offline --no-default-features` | PASS，65 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
-| `APP_VERSION=0.1.0-rc1 cargo build --release --offline && ./target/release/photo_sort_city --version` | PASS，输出 `photo_sort_city 0.1.0-rc1`；随后重建默认版输出 `photo_sort_city 0.1.0` |
-| `./target/release/photo_sort_city --help` | PASS，输出三种子命令用法 |
-| `scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed；仅使用脚本生成的临时文件 |
+| `HOME="$(mktemp -d)" scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed；只使用脚本生成的临时文件和临时 HOME |
 | `git diff --check` | PASS |
 
-实现内容：
+`meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
-- CLI：无参数进 GUI、`--gui` 不再被当作 `--help`；归档位置参数解析正确；配置、环境变量与 shell 配置里的 key 会生效；`APP_VERSION` 覆盖版本；`meta-dump` 逐文件容错且时间输出 `YYYY-MM-DDTHH:MM:SS`。
-- 元数据：EXIF 时间 / GPS / Make；IFD0 中的 Leica `DateTimeOriginal`；PNG `eXIf` 与 WebP `EXIF`；Apple MakerNote 的无 TIFF 头布局（`Apple iOS\0` + 私有 2 字节 + 字节序 + IFD，`HDRHeadroom` 为 tag `0x0021` / SRATIONAL / out-of-line 偏移）；Adobe DNG Converter 产物中 IFD0 `DNGPrivateData`（tag `0xc634`，type BYTE/UNDEFINED）内的 `Adobe\0` + `MakN` 块；`MakN` 内容先有 8 字节 Adobe 头，解析时在前 16 字节内查找 `Apple iOS\0` 起点后复用同一 Apple MakerNote 解析函数；QuickTime 非 FullBox `meta`、`keys` / `ilst`（真实 `mdta` 条目没有键名长度字段）、64 位 `mdat` 跳过、`creationdate` / ISO6709 / Make / Model；非 Apple MP4 的 `mvhd` v0/v1 与 `©day` UTC 转本机时间，`mvhd` 的 1904 epoch 转换为减去 2,082,844,800 秒。
-- 归档 / 清理：配置化 key；持久化地理编码缓存；`Duplicates/年/日期_城市#dup`；重名冲突不覆盖；清理重名使用哈希前 6 位；mtime 使用本地时间；扫描顺序稳定；计划核心通过 `PlanFileStore` 注入，离线开关生效。
-- 地理编码 / 代理：高德与天地图 status 整数；天地图 `result.addressComponent` 与 `nation`；直连调用 `no_proxy()`；分组覆盖、自动切换、限速、重试、客户端复用；`postStr` 百分号编码；城市名与 Windows 保留名清理。
-- 执行：文件间取消、进度回调、日志与 JSON 运行清单；同卷优先 `rename`；复制保留 mtime；不静默覆盖；sidecar 按完整文件名随迁且不覆盖已有文件。日志目录不可写时回退临时目录，避免运行前失败。
-- ProRAW：按 Apple Make + `HDRHeadroom` 判定，同时覆盖原始 ProRAW 的 MakerNote 与 Adobe 转换后 DNG 的 `DNGPrivateData` 来源；转换临时目录放在输出父目录，避免跨卷；replace 模式先备份原件、失败时尝试恢复；单个失败计数并继续；测试夹具按真实 MakN 布局包含 8 字节 Adobe 头，覆盖 MM / II 与截断、越界长度，并把 SRATIONAL 值放在相对 `Apple iOS\0` 起点的偏移处。
-- 文档：README 只描述当前已实现行为；CONTRIBUTING 不再描述沙盒专属 `.cargo-home` 路径。
+### GUI 逐条状态
 
-## 未实现
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| 1 | 代码已实现，单元验证；桌面验收待 Claude | 归档页有源/目标两个 drop zone，后两种模式只有根目录一个；读取 egui `hovered_files` / `dropped_files`，悬停高亮，只接受文件夹；`rfd::pick_folder` 在后台线程，GUI 用非阻塞 receiver 轮询。 |
+| 2 | 已实现 | 归档页调用 `pipeline::build_archive`；去重页调用 `pipeline::build_dedup`；ProRAW 页扫描用 `dtprep::candidates`，确认后调用 `dtprep::prepare`，没有经过去重计划。 |
+| 3 | 已实现 | 复制默认开启并持久化；城市反推 / mtime / sidecar / 离线 / 归档后 ProRAW / 去向 / Converter 路径可见。`.photoslibrary` 或只读源强制复制，pipeline 层同样强制，checkbox 禁用并提示。 |
+| 4 | 已实现；真实联网按钮结果待 Claude 桌面验收 | 高德 / 天地图 key 用 password 输入；全局代理模式、自定义地址、国内 / Nominatim 覆盖、自动切换可见；测试连接在后台线程分别调用三家；保存走 `config::save_settings`，Unix 权限设为 0600，并有权限测试。 |
+| 5 | 已实现 | 状态条分别显示三家可用性 / 无 key / 离线；代理显示 `resolve_route` 的实际路由，不写死；右侧有设置、赞助、关于。 |
+| 6 | 已实现 | 汇总卡片、按年 / 城市计数、全部行动明细、动作筛选、大小写不敏感搜索、UTF-8 BOM CSV 导出。CSV 写入在后台线程；没有前 500 条截断。 |
+| 7 | 已实现 | 归档 / 清理 / ProRAW 都先确认；确认文案包含移动或复制、项数和重复项去向；原地 / 嵌套目标有额外提示；确认后才启动 worker。 |
+| 8 | 已实现；真实窗口交互待 Claude | 执行传入共享 `AtomicBool`，执行器在文件之间检查；进度、当前文件、日志、失败列表、结果统计、打开目标 / 日志目录都在执行窗口；取消后的文案明确说明已完成保留、未处理不动。 |
+| 9 | 已实现 | 扫描、哈希 / 元数据 / 地理编码由 pipeline worker，执行、文件夹选择、测试连接、CSV 导出都在后台线程；UI 只非阻塞轮询。 |
+| 10 | 已实现 | 启动读取配置；目录、模式、选项在扫描/保存/退出时写入；`save_settings` 已接入。 |
+| 11 | 已实现；实际字体渲染待 Claude | macOS 候补包含 `/System/Library/AssetsV2/com_apple_MobileAsset_Font8/*/AssetData/PingFang.ttc`；找不到 CJK 字体显示明确提示；主题跟随系统。 |
+| 12 | 已实现 | 关于窗口显示 `APP_VERSION` / Cargo 版本、GitHub Sponsors 链接和 MIT。 |
 
-- GUI 设置界面：key 输入、代理配置、测试连接、选项持久化写入。
-- GUI 拖拽、执行前确认、明细筛选 / 搜索 / CSV 导出、执行进度条与日志区。
-- GUI 文件夹选择仍在 UI 线程等待返回，存在阻塞风险。
-- GUI ProRAW 页签按约定显示「下一轮」，本轮不执行任何操作。
-- Codex 本轮仍未接触真实归档库；Claude 已完成真实库对拍，视频与 HEIC/JPEG 均一致，本轮按 Claude 逐字节核实的配方修正 Adobe 转换 DNG 的 `DNGPrivateData` `MakN` 布局，最终仍需 Claude 复跑 `scripts/review/compare_meta.py` 确认。
+GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / 执行中 / 完成 / 已取消 / 失败），有单元测试；CSV、筛选、分组、嵌套目标判断也有单元测试。本沙盒没有打开窗口，未做视觉 / 操作验收。
+
+## 第 5 轮 GUI 处理状态
+
+| # | 状态 | 修法与验证边界 |
+|---|---|---|
+| G7 | 已实现并单元验证；并排 / 窄窗口视觉复验待 Claude | 归档模式在 `CentralPanel` 可用宽度 >= 700px 时用 `egui::Ui::columns(2, ...)` 同行渲染；左列固定源目录，右列固定目标目录，各自保留「选择…」、路径输入、拖入提示和悬停高亮。可用宽度低于阈值时按原来的上下顺序回落；去重 / ProRAW 仍是单一目录框。drop zone 宽度改为跟随所在容器，不再固定 420px。`directories_side_by_side` 有阈值单元测试。 |
+| G8 | 已实现并单元验证；真实桌面勾选 → 扫描计划 → settings.json 复验待 Claude | 新增 `UiArchiveOptions` 作为 GUI 扫描 / 执行 / dt-prep 选项的唯一状态源。启动时由加载并应用 shell key 后的 `Settings.archive` 初始化；copy、infer_city、use_mtime、offline、sidecars、dt_prep、dt_mode、converter 控件全部绑定它。扫描前 `apply_to(&mut Settings.archive)` 持久化，再由 `built_archive_options(&UiArchiveOptions, source)` 构建 `plan::ArchiveOptions`；执行和归档后 dt-prep 也读取同一结构。单元测试覆盖初始值等于加载的 `ArchiveSettings`，以及 copy / infer_city / use_mtime / sidecars / dt_prep 切换后构建结果与待持久化结构同步。 |
+
+移除了 App 里分散的 `copy` / `infer_city` / `use_mtime` / `offline` / `sidecars` 布尔字段；不存在第二条 UI 选项写入路径。
+
+## 第 4 轮 GUI / F27 处理状态
+
+| # | 状态 | 修法与位置 |
+|---|---|---|
+| G1 | 已实现并单元验证；桌面复验待 Claude | `src/gui/app.rs` 移除旧的 `Phase`，新增不依赖 eframe 的 `GuiStateMachine`。`Worker::Plan` / `Worker::DtPrep` 现在显式发送 `plan_ready`，扫描线程返回后 `busy` 复位；顶栏 / 底栏状态文字、执行按钮、取消按钮全部读取状态机。测试断言 `plan_ready` 后 `is_busy == false`、非空计划执行按钮可见、执行中取消可见且执行按钮隐藏。 |
+| G2 | 已实现并单元验证 | `UiEvent::ModeSwitched` 只允许从空闲 / 计划就绪 / 确认 / 三个终态迁移到 Idle；`App::switch_mode` 同时清空计划、ProRAW 预览、待确认计划、确认答案、worker receiver、进度日志和消息。扫描 / 执行中切换会被拒绝并恢复原模式。 |
+| G3 | 已实现；视觉复验待 Claude | 三个模式页签仍用 `selectable_value`，选中态直接绑定同一个 `self.mode`；点击后调用 `mode_switched` 并显式 `request_repaint`。单元测试覆盖模式迁移，Claude 需截图复验选中样式。 |
+| G4 | 已实现 | 打开「设置」先关「关于」，打开「关于」先关「设置」；两个窗口的 × / 关闭 / 保存关闭路径最终都只更新对应布尔标志，保存仍提交 draft settings。 |
+| G5 | 已实现 | 新增 `strings::GUI_DIRECTORY = "目录"`；去重清理 / ProRAW 的单一目录框改用该文案，归档源目录仍保留「源目录」。 |
+| G6 / F27 | 已实现并单元验证 | `DngConverter` 新增 `display_path()`，`AdobeDngConverter` 返回用户配置路径；`dtprep::prepare` 在扫描候选后、触碰文件前一次性检查 converter，并将配置完整路径放入错误文案。测试断言错误包含 `/nonexistent/DNG` 且源文件保持原样。 |
+
+### 状态机事件与迁移
+
+- `scan_started`：Idle / Planned / Finished / Cancelled / Failed → Scanning。
+- `plan_ready(count)`：Scanning → Planned(count)；这是 G1 的关键复位点。
+- `confirm_requested`：Planned(count) → Confirming(count)。
+- `confirm_declined`：Confirming(count) → Planned(count)。
+- `execute_started`：Confirming(count) → Executing(count, 0, 0)。
+- `progress(completed,total,current)`：Executing(count, c, t) → Executing(count, completed, total)。
+- `done(completed,total,failed)`：Executing → Finished 或 Failed。
+- `cancelled(completed,total)`：Executing → Cancelled。
+- `error(reason)`：Scanning / Executing → Failed。
+- `mode_switched`：Idle / Planned / Confirming / Finished / Cancelled / Failed → Idle；Scanning / Executing 拒绝迁移。
+
+### 第 5 轮验证补充
+
+- `cargo build --release --offline` PASS。
+- `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` PASS，21 passed / 0 failed；只使用脚本生成的临时文件和临时 HOME。
+- `cargo fmt --all -- --check`、两条 clippy、`cargo test --offline --all-features`（77）和 `cargo test --offline --no-default-features`（65）均 PASS。
+
+### 第 2 轮审查项处理
+
+- **F1 已修**：managed directory 用 canonicalize 后的目录包含关系判断；测试覆盖绝对路径、`.`+`Sort`、`./Sort`、`Sort`、`Sort/`。
+- **F2 已修**：CLI 非空运行通过 observer 打印失败明细；打印运行日志和 JSON 清单路径；manifest 写失败不再把已经成功的执行整体变成 `Err`。
+- **F3 已修**：pipeline 检查 source metadata readonly 后强制 copy；有测试。
+- **F4 已修**：replace 后 sidecar 失败计为成功并记录 warning；转换后任何错误路径先清理隐藏临时目录；converter 不存在前置报错，有测试。
+- **F5 已修**：复制临时文件在错误时清理；有 unreadable-source / no-leftover 测试。
+- **F6 已修**：media 已转移后 sidecar 失败只 warning，action 计成功；有测试。
+- **F7 已修**：空城市 / 只剩「市」不再成为成功结果。
+- **F8 已修**：天地图限流重试前等待 0.5 秒。
+- **F9 已修**：pipeline 前置校验自定义代理地址；无 scheme 报错。
+- **F10 已修**：凭据打码使用右侧最后一个 `@`，无 scheme 时整段凭据替换。
+- **F11 已修**：`COM1.txt` / `LPT9.dat` 式保留名识别，只剩后缀的城市名清空。
+- **F12 已修**：`--infer-city 1.5` 解析为 f64，计划窗口按秒换算；有 CLI 测试。
+- **F13 已修**：`--copy` / `--mtime` / `--sidecars` 只限 archive；`--infer-city` 限 archive/dedup；dedup 使用 settings 的反推小时数；有 parser 测试。
+- **F14 已修**：有动作的 dry-run 输出移动/复制汇总和两类跳过计数；单行动作契约保持为第一行。
+- **F15 已修**：archive 后 `--dt-prep` 结果会打印；source 校验先于后续流程。
+- **F16 刻意差异已补记**：见下方差异记录。
+- **F17 已修**：dedup 路径不在 root 时报错，不再回退绝对路径；有测试。
+- **F18 已修**：walkdir entry 错误上抛；媒体 symlink 按 follow 后的文件处理；有测试。
+- **F19 已修**：只有同时有 GPS 和拍摄时间的 entry 才进入地理编码 timeline；cache save 失败不中止运行。
+- **F20 已修**：shell key 行在引号外按空白终止，`abc # comment` 不带注释；设置保存 0600；有测试。
+- **F21**：审查报告本轮没有列出 F21，无对应修改。
+- **F22 已修**：移除 `plan_archive` 未使用的 source 参数，pipeline/测试同步更新。
+- **F23 已修**：dry-run 路径尽量 canonicalize 输出绝对路径；canonicalize 失败回退用户原样路径。
+- **F24 已修**：converter 不存在在处理前报错，退出非零，不输出「转换 0 项」成功结果；有测试。
+- **F25 已修**：下方「已知不工作」已删除不成立的 HDRHeadroom 说明。
+- **B47 已修**：`CONTRIBUTING.md` 不再写 `.cargo-home`。
+
+### 刻意差异补记
+
+- **F16**：清理模式对「已在位置上的文件」也登记哈希；Python 不登记。Rust 这样可以让后续重复判定在重扫时保持稳定，执行器仍然不移动 same-file。这是刻意差异，不是缺陷。
+
+## 未实现 / 未验证
+
+- GUI 未在本沙盒真实打开窗口；拖拽、系统文件夹选择器、G7 并排布局与窄窗口回落、G8 勾选框到扫描计划和 settings.json 的真实桌面链路、代理测试按钮的真实联网行为都需要 Claude 在桌面逐条验收。
+- `compare_meta.py` 和 `parity_dryrun.py` 需要真实照片库 / 在线 key，Codex 未运行。
 - Windows / Linux 本机验证未运行，等待三平台 CI。
+- macOS 未签名、Release 打包和首开行为不属于本轮改动。
 
 ## 已知不工作
 
-- `HDRHeadroom` 为 0 的 Apple DNG 每次运行都会被再次转换（与 Python 行为相同）；是否继续按现有去重流程留给验收时决定。
-- GUI ProRAW 页签不调用预处理执行器；这是本轮明确的下一轮项，不是静默失败。
-- GUI 设置按钮只显示下一轮说明，没有可编辑设置表单。
-- GUI 未持久化用户修改后的目录与选项；目前只读取配置。
-- 无显示环境运行 `--gui` 会返回错误并提示需要交互式终端；这不是本轮可验证的 GUI 行为。
+- 当前没有已确认的不工作路径。无显示环境运行 `--gui` 会按 CLI 错误退出，这是预期；不是 GUI 行为验证。
 
 ## 风险
 
-- QuickTime `keys` 条目、`mvhd` 1904 epoch 换算与 Apple MakerNote / `DNGPrivateData` `HDRHeadroom` 布局已按 Claude 逐字节核实的真实样例修正，并用合成夹具覆盖；最终一致性仍依赖 Claude 复跑真实归档库对拍。
-- `©day` / `mvhd` 按规格使用本机时区换算，跨时区机器上的期望值会随系统时区变化。
-- GUI 文件选择阻塞和设置缺失是下一轮必须处理的风险；命令行路径不受影响。
+- GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
+- 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
+- 只读卷判定依赖 metadata `readonly()`；不同平台 / 挂载方式对只读的表达可能不一致，最终仍以复制执行保护数据。
+- 上一轮 QuickTime / MakerNote 解析风险未变；因 `meta.rs` 未改，Claude 可继续信任第 2 轮真实库结果，但如需最终发布可复跑。
 
 ## 回滚点
 
-- 本轮改动尚未提交；当前 `dev` 基线为 `422632426c3f8f6e80d6adc6f664e59895915e28`。
-- 未发布 tag，未创建 Release；如本轮被拒绝，回滚方式是丢弃本轮未提交改动，不移动任何已发布对象。
+- 第 3 至 5 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
 

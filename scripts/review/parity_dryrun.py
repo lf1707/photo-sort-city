@@ -139,7 +139,9 @@ def run(cmd):
 
 def norm(path):
     path = path.strip()
-    return os.path.relpath(os.path.abspath(path), root)
+    # Round 3 prints fully resolved absolute paths (/var -> /private/var etc.):
+    # realpath both sides before relativising.
+    return os.path.relpath(os.path.realpath(os.path.abspath(path)), os.path.realpath(root))
 
 
 py_cmd = ["python3", os.path.join(repo, "reference/python/photo_sort_date_city.py"), src, dst, "--dry-run", "--infer-city"]
@@ -182,7 +184,11 @@ def parse_rust(out):
         if not m:
             continue
         act, dest = m.group(1), m.group(3)
-        dest = None if act == "跳过" else norm(dest)
+        # Round 3 labels skips with the reason ("跳过：无拍摄时间"); fold to 跳过.
+        if act.startswith("跳过"):
+            rows.append(("跳过", norm(m.group(2)), None))
+            continue
+        dest = norm(dest)
         rows.append((act, norm(m.group(2)), dest))
     return rows
 

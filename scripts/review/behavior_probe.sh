@@ -18,6 +18,12 @@ fi
 BIN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/psc_probe.XXXXXX")"
 cd "$ROOT" || exit 2
+# Isolate HOME so the binary cannot pick up (or persist into) the real user
+# configuration: the probes must exercise defaults, not whatever the last GUI
+# run saved. Applies on macOS and Linux; Windows needs a different mechanism.
+export HOME="$ROOT/home"
+mkdir -p "$HOME"
+export XDG_CONFIG_HOME="$HOME/.config"
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); echo "  PASS  $1"; }
