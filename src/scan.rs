@@ -19,16 +19,18 @@ pub fn collect(root: &Path, target_root: Option<&Path>) -> anyhow::Result<Vec<Pa
         .into_iter()
         .filter_entry(|entry| !skip_dir(entry.path(), root, target_root))
     {
-        let Ok(entry) = entry else {
-            continue;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Err(anyhow::Error::new(error).context(root.display().to_string())),
         };
-        if !entry.file_type().is_file() {
+        if !entry.path().is_file() {
             continue;
         }
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with("._") || name == ".DS_Store")
+        if entry.path().is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("._") || name == ".DS_Store")
         {
             continue;
         }
@@ -60,11 +62,18 @@ fn skip_dir(path: &Path, root: &Path, target_root: Option<&Path>) -> bool {
         name,
         "Duplicates" | "dt_ready" | "ProRAW_originals" | "_deleted_dups"
     ) {
-        return target_root.is_none_or(|target| path.starts_with(target));
+        return target_root.is_none_or(|target| is_same_directory(path, target));
     }
     name.ends_with(".photoslibrary")
         || name.ends_with(".migratedaplibrary")
         || matches!(name, "Capture One Library" | "Photo Booth Library")
+}
+
+fn is_same_directory(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left.starts_with(&right),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -96,8 +105,7 @@ mod tests {
         fs::write(root.path().join("._normal.jpg"), b"junk").unwrap();
         fs::write(root.path().join(".DS_Store"), b"junk").unwrap();
         let found = collect(root.path(), Some(&root.path().join("target"))).unwrap();
-        assert_eq!(found.len(), 1);
-        assert!(found[0].ends_with("normal.jpg"));
+        assert_eq!(found, &[root.path().join("normal.jpg")]);
     }
 
     #[test]
@@ -112,6 +120,44 @@ mod tests {
     }
 
     #[test]
+    fn managed_directories_are_skipped_regardless_of_target_path_spelling() {
+        let root = tempdir().unwrap();
+        struct RestoreCurrentDir(PathBuf);
+        impl Drop for RestoreCurrentDir {
+            fn drop(&mut self) {
+                std::env::set_current_dir(&self.0).unwrap();
+            }
+        }
+        let previous = std::env::current_dir().unwrap();
+        let _guard = RestoreCurrentDir(previous);
+        std::env::set_current_dir(root.path()).unwrap();
+        let target = root.path().join("Sort");
+        for directory in [
+            "Duplicates",
+            "dt_ready",
+            "ProRAW_originals",
+            "_deleted_dups",
+        ] {
+            fs::create_dir_all(target.join(directory)).unwrap();
+            fs::write(target.join(directory).join("managed.jpg"), b"managed").unwrap();
+        }
+        let spellings = [
+            target,
+            PathBuf::from("./Sort"),
+            PathBuf::from("Sort"),
+            PathBuf::from("Sort/"),
+        ];
+        for target in spellings {
+            let found = collect(Path::new("."), Some(&target)).unwrap();
+            assert!(
+                found.is_empty(),
+                "target spelling {} found {found:?}",
+                target.display()
+            );
+        }
+    }
+
+    #[test]
     fn collected_paths_are_deterministic() {
         let root = tempdir().unwrap();
         for name in ["c.jpg", "a.jpg", "b.jpg"] {
@@ -123,5 +169,41 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, ["a.jpg", "b.jpg", "c.jpg"]);
+    }
+
+    #[test]
+    fn media_symlinks_are_followed_and_errors_are_reported() {
+        let root = tempdir().unwrap();
+        let real = root.path().join("real.jpg");
+        fs::write(&real, b"photo").unwrap();
+        let link = root.path().join("link.jpg");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(not(unix))]
+        fs::copy(&real, &link).unwrap();
+        let found = collect(root.path(), None).unwrap();
+        assert!(found.contains(&link));
+        let blocked = root.path().join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("photo.jpg"), b"blocked").unwrap();
+        let mut permissions = fs::metadata(&blocked).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o000);
+        }
+        fs::set_permissions(&blocked, permissions).unwrap();
+        let result = collect(root.path(), None);
+        #[cfg(unix)]
+        assert!(result.is_err());
+        #[cfg(not(unix))]
+        let _ = result;
+        let mut permissions = fs::metadata(&blocked).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o755);
+        }
+        fs::set_permissions(&blocked, permissions).unwrap();
     }
 }

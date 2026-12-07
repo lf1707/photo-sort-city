@@ -41,6 +41,14 @@ pub struct DtPrepResult {
 
 pub trait DngConverter {
     fn convert(&self, source: &Path, output_directory: &Path) -> anyhow::Result<PathBuf>;
+
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn display_path(&self) -> &Path {
+        Path::new("converter")
+    }
 }
 
 pub struct AdobeDngConverter {
@@ -54,6 +62,14 @@ impl AdobeDngConverter {
 }
 
 impl DngConverter for AdobeDngConverter {
+    fn available(&self) -> bool {
+        self.path.exists()
+    }
+
+    fn display_path(&self) -> &Path {
+        &self.path
+    }
+
     fn convert(&self, source: &Path, output_directory: &Path) -> anyhow::Result<PathBuf> {
         let status = Command::new(&self.path)
             .arg("-c")
@@ -101,16 +117,15 @@ pub fn prepare(
 ) -> anyhow::Result<DtPrepResult> {
     let mut observer = observer;
     let mut result = DtPrepResult::default();
-    let files = crate::scan::collect(root, Some(target))?;
-    let candidates: Vec<_> = files
-        .into_iter()
-        .filter(|path| {
-            path.extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("dng"))
-        })
-        .collect();
+    let candidates = candidates(root, target)?;
     let total = candidates.len();
+    if !converter.available() {
+        anyhow::bail!(
+            "{}: {}",
+            crate::strings::DTPREP_CONVERTER_NOT_FOUND,
+            converter.display_path().display()
+        );
+    }
     for (index, path) in candidates.into_iter().enumerate() {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
             result.cancelled = true;
@@ -146,7 +161,7 @@ pub fn prepare(
                 continue;
             }
         };
-        if let Err(error) = process_one(
+        match process_one(
             &path,
             root,
             target,
@@ -156,11 +171,37 @@ pub fn prepare(
             &mut result,
             &mut observer,
         ) {
-            result.failed += 1;
-            log_failure(&mut observer, &path, &error);
+            Ok(Some(warning)) => {
+                result.processed += 1;
+                if let Some(observer) = observer.as_deref_mut() {
+                    observer.log(RunLogLevel::Warning, &warning);
+                    observer.log(
+                        RunLogLevel::Info,
+                        &format!("{}: {}", crate::strings::DTPREP_PROCESSED, path.display()),
+                    );
+                }
+            }
+            Ok(None) => result.processed += 1,
+            // Successful processing is logged even when the optional sidecar warning is absent.
+            Err(error) => {
+                result.failed += 1;
+                log_failure(&mut observer, &path, &error);
+            }
         }
     }
     Ok(result)
+}
+
+pub fn candidates(root: &Path, target: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let files = crate::scan::collect(root, Some(target))?;
+    Ok(files
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("dng"))
+        })
+        .collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -172,8 +213,8 @@ fn process_one(
     mode: DtPrepMode,
     converter: &dyn DngConverter,
     result: &mut DtPrepResult,
-    observer: &mut Option<&mut dyn RunObserver>,
-) -> anyhow::Result<()> {
+    _observer: &mut Option<&mut dyn RunObserver>,
+) -> anyhow::Result<Option<String>> {
     let output = match mode {
         DtPrepMode::Replace => target.join(relative),
         DtPrepMode::DtReady => target.join("dt_ready").join(relative),
@@ -188,11 +229,11 @@ fn process_one(
     let backup = target.join("ProRAW_originals").join(relative);
     if mode == DtPrepMode::DtReady && output.exists() {
         result.skipped += 1;
-        return Ok(());
+        return Ok(None);
     }
     if mode == DtPrepMode::Replace && backup.exists() && output.exists() {
         result.skipped += 1;
-        return Ok(());
+        return Ok(None);
     }
     let output_parent = output
         .parent()
@@ -207,54 +248,65 @@ fn process_one(
             return Err(error);
         }
     };
-    match mode {
-        DtPrepMode::Replace => {
-            let backup_parent = backup
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!(crate::strings::DTPREP_BACKUP_PARENT_MISSING))?;
-            fs::create_dir_all(backup_parent)?;
-            let backup_target = if backup.exists() {
-                unique_path(&backup)?
-            } else {
-                backup.clone()
-            };
-            fs::rename(path, &backup_target)?;
-            match fs::rename(&converted, &output) {
-                Ok(()) => {}
-                Err(error) => {
-                    if fs::rename(&backup_target, path).is_err() {
-                        return Err(anyhow::anyhow!(
-                            "{}: {} -> {}: {error}",
-                            crate::strings::DTPREP_RESTORE_FAILED,
-                            backup_target.display(),
-                            path.display()
-                        ));
+    let placement = (|| -> anyhow::Result<Option<String>> {
+        match mode {
+            DtPrepMode::Replace => {
+                let backup_parent = backup
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!(crate::strings::DTPREP_BACKUP_PARENT_MISSING))?;
+                fs::create_dir_all(backup_parent)?;
+                let backup_target = if backup.exists() {
+                    unique_path(&backup)?
+                } else {
+                    backup.clone()
+                };
+                fs::rename(path, &backup_target)?;
+                match fs::rename(&converted, &output) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        if fs::rename(&backup_target, path).is_err() {
+                            return Err(anyhow::anyhow!(
+                                "{}: {} -> {}: {error}",
+                                crate::strings::DTPREP_RESTORE_FAILED,
+                                backup_target.display(),
+                                path.display()
+                            ));
+                        }
+                        return Err(anyhow::Error::from(error));
                     }
-                    return Err(anyhow::Error::from(error));
+                }
+                let sidecar_warning = match write_sidecar_if_absent(&sidecar) {
+                    Ok(()) => None,
+                    Err(error) => Some(format!(
+                        "{}: {}: {error}",
+                        crate::strings::EXEC_SIDECAR_FAILED,
+                        sidecar.display()
+                    )),
+                };
+                let _ = root;
+                Ok(sidecar_warning)
+            }
+            DtPrepMode::DtReady => {
+                if output.exists() {
+                    result.skipped += 1;
+                    return Ok(None);
+                }
+                fs::rename(&converted, &output)?;
+                match write_sidecar_if_absent(&sidecar) {
+                    Ok(()) => Ok(None),
+                    Err(error) => Ok(Some(format!(
+                        "{}: {}: {error}",
+                        crate::strings::EXEC_SIDECAR_FAILED,
+                        sidecar.display()
+                    ))),
                 }
             }
-            write_sidecar_if_absent(&sidecar)?;
-            let _ = root;
         }
-        DtPrepMode::DtReady => {
-            if output.exists() {
-                let _ = fs::remove_dir(&temporary_directory);
-                result.skipped += 1;
-                return Ok(());
-            }
-            fs::rename(&converted, &output)?;
-            write_sidecar_if_absent(&sidecar)?;
-        }
-    }
+    })();
     let _ = fs::remove_dir(&temporary_directory);
-    result.processed += 1;
-    if let Some(observer) = observer.as_deref_mut() {
-        observer.log(
-            RunLogLevel::Info,
-            &format!("{}: {}", crate::strings::DTPREP_PROCESSED, path.display()),
-        );
-    }
-    Ok(())
+    let outcome = placement?;
+    let _ = fs::remove_dir(&temporary_directory);
+    Ok(outcome)
 }
 
 fn log_failure(observer: &mut Option<&mut dyn RunObserver>, path: &Path, error: &anyhow::Error) {
@@ -571,5 +623,20 @@ mod tests {
         .unwrap();
         assert!(result.cancelled);
         assert!(root.join("one.dng").is_file());
+    }
+
+    #[test]
+    fn missing_converter_fails_before_touching_files() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("tree");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("one.dng");
+        synthetic_pro_raw(&source);
+        let converter = AdobeDngConverter::new(PathBuf::from("/nonexistent/DNG"));
+        let error = prepare(&root, &root, DtPrepMode::Replace, &converter, None, None).unwrap_err();
+        assert!(error.to_string().contains("Adobe DNG Converter"));
+        assert!(error.to_string().contains("/nonexistent/DNG"));
+        assert!(source.is_file());
+        assert!(!root.join("ProRAW_originals").exists());
     }
 }

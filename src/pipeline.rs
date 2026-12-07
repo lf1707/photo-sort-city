@@ -1,6 +1,8 @@
 use crate::{
     config::Settings,
-    geocode::{GeocodeCache, ReqwestTransport, ReverseGeocoder, ThreadSleeper},
+    geocode::{
+        validate_proxy_settings, GeocodeCache, ReqwestTransport, ReverseGeocoder, ThreadSleeper,
+    },
     meta, plan, scan,
 };
 use chrono::{DateTime, Local, NaiveDateTime};
@@ -29,20 +31,30 @@ pub fn build_archive(
     options: &plan::ArchiveOptions,
     settings: &Settings,
 ) -> anyhow::Result<plan::BuiltPlan> {
+    validate_proxy_settings(&settings.proxy)?;
+    let copy = options.copy || source_is_read_only(source)?;
     let files = scan::collect(source, Some(target))?;
     let entries = load_entries(&files, options.sidecars);
     let cities = resolve_cities(&entries, settings, options.offline)?;
-    plan::plan_archive(source, target, &entries, options, &cities, &FileSystemStore)
+    let options = plan::ArchiveOptions {
+        copy,
+        ..options.clone()
+    };
+    plan::plan_archive(target, &entries, &options, &cities, &FileSystemStore)
 }
 
 pub fn build_dedup(root: &Path, settings: &Settings) -> anyhow::Result<plan::BuiltPlan> {
+    validate_proxy_settings(&settings.proxy)?;
     let files = scan::collect(root, None)?;
     let entries = load_entries(&files, false);
     let cities = resolve_cities(&entries, settings, settings.archive.offline)?;
     plan::plan_dedup(
         root,
         &entries,
-        &plan::DedupOptions::default(),
+        &plan::DedupOptions {
+            infer_city: settings.archive.infer_city,
+            infer_hours: settings.archive.infer_hours,
+        },
         &cities,
         &FileSystemStore,
     )
@@ -109,23 +121,30 @@ fn resolve_cities(
         let Some(lon) = metadata.lon else {
             continue;
         };
+        let Some(datetime) = metadata.datetime else {
+            continue;
+        };
         let city = geocoder.reverse_city(lat, lon);
         if let Some(city) = city.as_ref() {
-            if let Some(datetime) = metadata.datetime {
-                context.timeline.push((datetime, city.clone()));
-            }
+            context.timeline.push((datetime, city.clone()));
         }
         context.city_by_path.insert(entry.path.clone(), city);
     }
-    cache.save(crate::geocode::cache_path().as_deref())?;
+    let _ = cache.save(crate::geocode::cache_path().as_deref());
     context.timeline.sort_by_key(|entry| entry.0);
     Ok(context)
+}
+
+fn source_is_read_only(source: &Path) -> anyhow::Result<bool> {
+    let metadata = std::fs::metadata(source)?;
+    Ok(metadata.permissions().readonly())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]
@@ -151,5 +170,36 @@ mod tests {
         assert_eq!(sidecar_sources(&photo).len(), 2);
         assert!(sidecar_sources(&photo).contains(&dir.path().join("IMG_0002.dng.xmp")));
         assert!(sidecar_sources(&photo).contains(&dir.path().join("IMG_0002.AAE")));
+    }
+
+    #[test]
+    fn readonly_source_forces_copy_in_archive_plan() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("photo.jpg"), b"photo").unwrap();
+        let mut permissions = fs::metadata(&source).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o555);
+        }
+        fs::set_permissions(&source, permissions).unwrap();
+        let options = plan::ArchiveOptions {
+            use_mtime: true,
+            offline: true,
+            ..plan::ArchiveOptions::default()
+        };
+        let built = build_archive(&source, &target, &options, &Settings::default()).unwrap();
+        assert!(!built.actions.is_empty());
+        assert!(built.actions.iter().all(|action| action.copy));
+        let mut permissions = fs::metadata(&source).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o755);
+        }
+        fs::set_permissions(&source, permissions).unwrap();
     }
 }

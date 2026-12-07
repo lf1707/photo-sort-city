@@ -1,41 +1,528 @@
 use super::{fonts, theme};
-use crate::{config, exec, pipeline, plan, sponsor, strings};
+use crate::{config, dtprep, exec, geocode, pipeline, plan, sponsor, strings};
 use eframe::egui;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Archive,
     Dedup,
     DtPrep,
 }
 
+const DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH: f32 = 700.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct UiArchiveOptions {
+    copy: bool,
+    infer_city: bool,
+    infer_hours: f64,
+    use_mtime: bool,
+    offline: bool,
+    sidecars: bool,
+    dt_prep: bool,
+    dt_mode: dtprep::DtPrepMode,
+    converter: PathBuf,
+}
+
+impl From<&config::ArchiveSettings> for UiArchiveOptions {
+    fn from(settings: &config::ArchiveSettings) -> Self {
+        Self {
+            copy: settings.copy,
+            infer_city: settings.infer_city,
+            infer_hours: settings.infer_hours,
+            use_mtime: settings.use_mtime,
+            offline: settings.offline,
+            sidecars: settings.sidecars,
+            dt_prep: settings.dt_prep,
+            dt_mode: settings.dt_mode,
+            converter: settings.converter.clone(),
+        }
+    }
+}
+
+impl UiArchiveOptions {
+    fn apply_to(&self, settings: &mut config::ArchiveSettings) {
+        settings.copy = self.copy;
+        settings.infer_city = self.infer_city;
+        settings.infer_hours = self.infer_hours;
+        settings.use_mtime = self.use_mtime;
+        settings.offline = self.offline;
+        settings.sidecars = self.sidecars;
+        settings.dt_prep = self.dt_prep;
+        settings.dt_mode = self.dt_mode;
+        settings.converter = self.converter.clone();
+    }
+}
+
+fn built_archive_options(options: &UiArchiveOptions, source: &str) -> plan::ArchiveOptions {
+    plan::ArchiveOptions {
+        copy: options.copy || source_forces_copy(source),
+        infer_city: options.infer_city,
+        infer_hours: options.infer_hours,
+        use_mtime: options.use_mtime,
+        offline: options.offline,
+        sidecars: options.sidecars,
+    }
+}
+
+fn archive_prep_dt(mode: Mode, options: &UiArchiveOptions) -> bool {
+    mode == Mode::Archive && options.dt_prep
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UiState {
+    Idle,
+    Scanning,
+    Planned {
+        executable_count: usize,
+    },
+    Confirming {
+        executable_count: usize,
+    },
+    Executing {
+        executable_count: usize,
+        completed: usize,
+        total: usize,
+    },
+    Finished {
+        completed: usize,
+        total: usize,
+    },
+    Cancelled {
+        completed: usize,
+        total: usize,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UiEvent {
+    ScanStarted,
+    PlanReady {
+        executable_count: usize,
+    },
+    ConfirmRequested,
+    ExecuteStarted,
+    ConfirmDeclined,
+    Progress {
+        completed: usize,
+        total: usize,
+        current: String,
+    },
+    Done {
+        completed: usize,
+        total: usize,
+        failed: bool,
+    },
+    Cancelled {
+        completed: usize,
+        total: usize,
+    },
+    Error {
+        reason: String,
+    },
+    ModeSwitched,
+}
+
+struct GuiStateMachine {
+    state: UiState,
+}
+
+impl Default for GuiStateMachine {
+    fn default() -> Self {
+        Self {
+            state: UiState::Idle,
+        }
+    }
+}
+
+impl GuiStateMachine {
+    fn state(&self) -> &UiState {
+        &self.state
+    }
+
+    fn is_busy(&self) -> bool {
+        matches!(self.state, UiState::Scanning | UiState::Executing { .. })
+    }
+
+    fn can_execute(&self) -> bool {
+        matches!(
+            &self.state,
+            UiState::Planned {
+                executable_count,
+            } if *executable_count > 0
+        )
+    }
+
+    fn can_cancel(&self) -> bool {
+        matches!(self.state, UiState::Executing { .. })
+    }
+
+    fn executable_count(&self) -> Option<usize> {
+        match self.state {
+            UiState::Planned { executable_count }
+            | UiState::Confirming { executable_count }
+            | UiState::Executing {
+                executable_count, ..
+            } => Some(executable_count),
+            _ => None,
+        }
+    }
+
+    fn handle(&mut self, event: UiEvent) -> bool {
+        let next = match (self.state.clone(), event) {
+            (
+                UiState::Idle
+                | UiState::Planned { .. }
+                | UiState::Finished { .. }
+                | UiState::Cancelled { .. }
+                | UiState::Failed { .. },
+                UiEvent::ScanStarted,
+            ) => UiState::Scanning,
+            (UiState::Scanning, UiEvent::PlanReady { executable_count }) => {
+                UiState::Planned { executable_count }
+            }
+            (UiState::Planned { executable_count }, UiEvent::ConfirmRequested) => {
+                UiState::Confirming { executable_count }
+            }
+            (UiState::Confirming { executable_count }, UiEvent::ConfirmDeclined) => {
+                UiState::Planned { executable_count }
+            }
+            (UiState::Confirming { executable_count }, UiEvent::ExecuteStarted) => {
+                UiState::Executing {
+                    executable_count,
+                    completed: 0,
+                    total: 0,
+                }
+            }
+            (UiState::Confirming { .. }, UiEvent::ModeSwitched) => UiState::Idle,
+            (
+                UiState::Executing {
+                    executable_count, ..
+                },
+                UiEvent::Progress {
+                    completed, total, ..
+                },
+            ) => UiState::Executing {
+                executable_count,
+                completed,
+                total,
+            },
+            (
+                UiState::Executing { .. },
+                UiEvent::Done {
+                    completed,
+                    total,
+                    failed,
+                },
+            ) => {
+                if failed {
+                    UiState::Failed {
+                        reason: strings::GUI_RESULT_FAILED.to_string(),
+                    }
+                } else {
+                    UiState::Finished { completed, total }
+                }
+            }
+            (UiState::Executing { .. }, UiEvent::Cancelled { completed, total }) => {
+                UiState::Cancelled { completed, total }
+            }
+            (UiState::Scanning | UiState::Executing { .. }, UiEvent::Error { reason }) => {
+                UiState::Failed { reason }
+            }
+            (
+                UiState::Idle
+                | UiState::Planned { .. }
+                | UiState::Finished { .. }
+                | UiState::Cancelled { .. }
+                | UiState::Failed { .. },
+                UiEvent::ModeSwitched,
+            ) => UiState::Idle,
+            _ => return false,
+        };
+        self.state = next;
+        true
+    }
+
+    fn label(&self) -> &'static str {
+        match self.state {
+            UiState::Idle => strings::GUI_IDLE_STATUS,
+            UiState::Scanning => strings::GUI_SCANNING_STATUS,
+            UiState::Planned { .. } => strings::GUI_PLAN_READY_STATUS,
+            UiState::Confirming { .. } => strings::GUI_CONFIRM_STATUS,
+            UiState::Executing { .. } => strings::GUI_EXECUTING_STATUS,
+            UiState::Finished { .. } => strings::GUI_DONE,
+            UiState::Cancelled { .. } => strings::GUI_CANCELLED_STATUS,
+            UiState::Failed { .. } => strings::GUI_FAILED_STATUS,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ProgressState {
+    completed: usize,
+    total: usize,
+    current: String,
+    logs: VecDeque<String>,
+    failures: Vec<String>,
+    result: Option<exec::RunResult>,
+}
+
+impl ProgressState {
+    fn log(&mut self, message: impl Into<String>) {
+        self.logs.push_back(message.into());
+        while self.logs.len() > 500 {
+            self.logs.pop_front();
+        }
+    }
+}
+
+struct ProgressObserver {
+    state: Arc<Mutex<ProgressState>>,
+    sender: mpsc::Sender<Worker>,
+}
+
+impl exec::RunObserver for ProgressObserver {
+    fn progress(&mut self, completed: usize, total: usize, current: &Path) {
+        let mut state = self.state.lock().unwrap();
+        state.completed = completed;
+        state.total = total;
+        state.current = current.display().to_string();
+        let _ = self.sender.send(Worker::Progress {
+            completed,
+            total,
+            current: current.display().to_string(),
+        });
+    }
+
+    fn log(&mut self, level: exec::RunLogLevel, message: &str) {
+        let mut state = self.state.lock().unwrap();
+        if level == exec::RunLogLevel::Error {
+            state.failures.push(message.to_string());
+        }
+        state.log(message);
+    }
+}
+
+#[derive(Clone)]
 enum Worker {
     Plan(Arc<plan::BuiltPlan>),
-    Done(String, usize),
+    DtPrep(usize),
+    Progress {
+        completed: usize,
+        total: usize,
+        current: String,
+    },
     Failed(String),
+    Csv(Result<String, String>),
+    Finished(exec::RunResult),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ActionCounts {
+    archive: usize,
+    duplicate: usize,
+    conflict: usize,
+    skip: usize,
+    recycle: usize,
+    rename: usize,
+    inferred: usize,
+}
+
+fn counts_for(built: &plan::BuiltPlan) -> ActionCounts {
+    let mut counts = ActionCounts {
+        inferred: built.inferred,
+        ..ActionCounts::default()
+    };
+    for action in &built.actions {
+        match action.kind {
+            plan::ActionKind::Archive => counts.archive += 1,
+            plan::ActionKind::Duplicate => counts.duplicate += 1,
+            plan::ActionKind::Conflict => counts.conflict += 1,
+            plan::ActionKind::Skip => counts.skip += 1,
+            plan::ActionKind::Recycle => counts.recycle += 1,
+            plan::ActionKind::Rename => counts.rename += 1,
+        }
+    }
+    counts
+}
+
+fn grouped_counts(built: &plan::BuiltPlan) -> BTreeMap<String, BTreeMap<String, usize>> {
+    let mut output = BTreeMap::new();
+    for action in &built.actions {
+        if action.kind == plan::ActionKind::Skip {
+            continue;
+        }
+        let relative = action.target.strip_prefix(&action.target).ok();
+        let _ = relative;
+        let mut components = action.target.components().rev();
+        let _file = components.next();
+        let city = components
+            .next()
+            .map(|value| value.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_else(|| "-".into());
+        let year = components
+            .next()
+            .map(|value| value.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_else(|| "-".into());
+        *output
+            .entry(year)
+            .or_insert_with(BTreeMap::new)
+            .entry(city)
+            .or_insert(0) += 1;
+    }
+    output
+}
+
+fn action_matches(
+    action: &plan::PlanAction,
+    filter: Option<plan::ActionKind>,
+    search: &str,
+) -> bool {
+    if filter.is_some_and(|kind| action.kind != kind) {
+        return false;
+    }
+    if search.is_empty() {
+        return true;
+    }
+    let search = search.to_lowercase();
+    action
+        .source
+        .to_string_lossy()
+        .to_lowercase()
+        .contains(&search)
+        || action
+            .target
+            .to_string_lossy()
+            .to_lowercase()
+            .contains(&search)
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn csv_content(built: &plan::BuiltPlan) -> String {
+    let mut output = String::from("\u{feff}");
+    output.push_str(&format!(
+        "{},{},{},{}\n",
+        strings::GUI_ACTION_COLUMN,
+        strings::GUI_SOURCE_COLUMN,
+        strings::GUI_TARGET_COLUMN,
+        strings::GUI_OPTION_COPY
+    ));
+    for action in &built.actions {
+        output.push_str(&format!(
+            "{},{},{},{}\n",
+            csv_escape(action.kind.label()),
+            csv_escape(&action.source.display().to_string()),
+            csv_escape(&action.target.display().to_string()),
+            csv_escape(if action.copy { "yes" } else { "no" })
+        ));
+    }
+    output
+}
+
+fn is_folder(path: &Path) -> bool {
+    path.is_dir()
+}
+
+fn source_forces_copy(source: &str) -> bool {
+    let path = PathBuf::from(source);
+    let mut current = Some(path.as_path());
+    let mut in_library = false;
+    while let Some(path) = current {
+        if path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.ends_with(".photoslibrary"))
+        {
+            in_library = true;
+            break;
+        }
+        current = path.parent();
+    }
+    in_library
+        || std::fs::metadata(&path)
+            .map(|metadata| metadata.permissions().readonly())
+            .unwrap_or(false)
+}
+
+fn target_nested(source: &str, target: &str) -> bool {
+    let source = PathBuf::from(source);
+    let target = PathBuf::from(target);
+    match (source.canonicalize(), target.canonicalize()) {
+        (Ok(source), Ok(target)) => source == target || target.starts_with(source),
+        _ => source == target || target.starts_with(&source),
+    }
+}
+
+fn path_is_target(source: &str, target: &str) -> bool {
+    let source = PathBuf::from(source);
+    let target = PathBuf::from(target);
+    match (source.canonicalize(), target.canonicalize()) {
+        (Ok(source), Ok(target)) => source == target,
+        _ => source == target,
+    }
+}
+
+fn run_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    let directory = match config::log_dir() {
+        Some(directory) => directory,
+        None => std::env::temp_dir().join("photo_sort_city"),
+    };
+    if fs::create_dir_all(&directory).is_err() {
+        let directory = std::env::temp_dir().join("photo_sort_city");
+        let _ = fs::create_dir_all(&directory);
+        return (None, None);
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let id = std::process::id();
+    (
+        Some(directory.join(format!("run-{stamp}-{id}.log"))),
+        Some(directory.join(format!("run-{stamp}-{id}.json"))),
+    )
 }
 
 pub struct App {
     mode: Mode,
+    ui_state: GuiStateMachine,
     source: String,
     target: String,
-    offline: bool,
-    use_mtime: bool,
-    copy: bool,
-    infer_city: bool,
-    infer_hours: u64,
-    sidecars: bool,
+    options: UiArchiveOptions,
     settings: config::Settings,
+    draft_settings: config::Settings,
+    show_settings: bool,
+    show_about: bool,
     plan: Option<Arc<plan::BuiltPlan>>,
-    busy: bool,
+    dt_count: usize,
+    progress: Arc<Mutex<ProgressState>>,
+    filter: Option<plan::ActionKind>,
+    search: String,
+    pending_plan: Option<Arc<plan::BuiltPlan>>,
+    confirm_answer: Option<bool>,
     message: String,
     font_missing: bool,
+    hover_source: bool,
+    hover_target: bool,
     cancel: Arc<AtomicBool>,
     receiver: Option<mpsc::Receiver<Worker>>,
+    pick_receiver: Option<mpsc::Receiver<(Option<PathBuf>, bool)>>,
+    test_receiver:
+        Option<mpsc::Receiver<BTreeMap<geocode::ConnectionProvider, geocode::ConnectionStatus>>>,
+    test_results: Option<BTreeMap<geocode::ConnectionProvider, geocode::ConnectionStatus>>,
 }
 
 impl App {
@@ -45,38 +532,427 @@ impl App {
         let loaded = config::load_settings();
         let mut settings = loaded.settings;
         config::apply_shell_keys(&mut settings);
+        let mode = settings.last_mode.into();
         Self {
-            mode: config::GuiMode::default().into(),
             source: settings.last_source.display().to_string(),
             target: settings.last_target.display().to_string(),
-            offline: settings.archive.offline,
-            use_mtime: settings.archive.use_mtime,
-            copy: settings.archive.copy,
-            infer_city: settings.archive.infer_city,
-            infer_hours: settings.archive.infer_hours,
-            sidecars: settings.archive.sidecars,
-            settings,
+            options: UiArchiveOptions::from(&settings.archive),
+            mode,
+            ui_state: GuiStateMachine::default(),
+            settings: settings.clone(),
+            draft_settings: settings,
+            show_settings: false,
+            show_about: false,
             plan: None,
-            busy: false,
+            dt_count: 0,
+            progress: Arc::new(Mutex::new(ProgressState::default())),
+            filter: None,
+            search: String::new(),
+            pending_plan: None,
+            confirm_answer: None,
             message: if loaded.config_corrupt {
                 strings::CLI_CONFIG_CORRUPT.to_string()
             } else {
                 String::new()
             },
             font_missing,
+            hover_source: false,
+            hover_target: false,
             cancel: Arc::new(AtomicBool::new(false)),
             receiver: None,
+            pick_receiver: None,
+            test_receiver: None,
+            test_results: None,
         }
     }
 
     fn options(&self) -> plan::ArchiveOptions {
-        plan::ArchiveOptions {
-            copy: self.copy,
-            infer_city: self.infer_city,
-            infer_hours: self.infer_hours,
-            use_mtime: self.use_mtime,
-            offline: self.offline,
-            sidecars: self.sidecars,
+        built_archive_options(&self.options, &self.source)
+    }
+
+    fn sync_settings(&mut self) {
+        self.settings.last_source = PathBuf::from(&self.source);
+        self.settings.last_target = PathBuf::from(&self.target);
+        self.settings.last_mode = self.mode.into();
+        let archive = &mut self.settings.archive;
+        self.options.apply_to(archive);
+        match config::save_settings(&self.settings) {
+            Ok(()) => {
+                if let Some(path) = config::config_path() {
+                    self.message = strings::gui_config_saved(&path);
+                }
+            }
+            Err(error) => self.message = error.to_string(),
+        }
+    }
+
+    fn scan(&mut self) {
+        if !self.ui_state.handle(UiEvent::ScanStarted) {
+            return;
+        }
+        self.plan = None;
+        self.dt_count = 0;
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.sync_settings();
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        let source = self.source_for_mode();
+        let target = if self.mode == Mode::Archive {
+            PathBuf::from(&self.target)
+        } else {
+            source.clone()
+        };
+        let options = self.options();
+        let settings = self.settings.clone();
+        let mode = self.mode;
+        thread::spawn(move || {
+            let result = match mode {
+                Mode::Archive => pipeline::build_archive(&source, &target, &options, &settings)
+                    .map(|plan| Worker::Plan(Arc::new(plan))),
+                Mode::Dedup => pipeline::build_dedup(&source, &settings)
+                    .map(|plan| Worker::Plan(Arc::new(plan))),
+                Mode::DtPrep => {
+                    dtprep::candidates(&source, &source).map(|files| Worker::DtPrep(files.len()))
+                }
+            };
+            let _ = sender.send(match result {
+                Ok(worker) => worker,
+                Err(error) => Worker::Failed(error.to_string()),
+            });
+        });
+    }
+
+    fn execute(&mut self, built: Arc<plan::BuiltPlan>) {
+        if !self.ui_state.handle(UiEvent::ConfirmRequested) {
+            return;
+        }
+        self.pending_plan = Some(built);
+    }
+
+    fn execute_dt_prep(&mut self) {
+        if !self.ui_state.handle(UiEvent::ConfirmRequested) {
+            return;
+        }
+        self.pending_plan = None;
+    }
+
+    fn execute_dtprep_confirmed(&mut self) {
+        if !matches!(self.ui_state.state(), UiState::Executing { .. }) {
+            return;
+        }
+        *self.progress.lock().unwrap() = ProgressState::default();
+        self.cancel.store(false, Ordering::SeqCst);
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        let state_sender = sender.clone();
+        let cancel = self.cancel.clone();
+        let progress = self.progress.clone();
+        let root = self.source_for_mode();
+        let mode = self.options.dt_mode;
+        let converter = dtprep::AdobeDngConverter::new(self.options.converter.clone());
+        thread::spawn(move || {
+            let mut observer = ProgressObserver {
+                state: progress.clone(),
+                sender: state_sender,
+            };
+            let result = match dtprep::prepare(
+                &root,
+                &root,
+                mode,
+                &converter,
+                Some(&mut observer),
+                Some(&cancel),
+            ) {
+                Ok(prepared) => exec::RunResult {
+                    completed: prepared.processed,
+                    failed: prepared.failed,
+                    cancelled: prepared.cancelled,
+                },
+                Err(error) => {
+                    progress.lock().unwrap().log(error.to_string());
+                    exec::RunResult {
+                        failed: 1,
+                        ..exec::RunResult::default()
+                    }
+                }
+            };
+            progress.lock().unwrap().result = Some(result.clone());
+            let _ = sender.send(Worker::Finished(result));
+        });
+    }
+
+    fn execute_confirmed(&mut self, built: Arc<plan::BuiltPlan>) {
+        if !matches!(self.ui_state.state(), UiState::Executing { .. }) {
+            return;
+        }
+        let actions: Vec<_> = built
+            .actions
+            .iter()
+            .filter(|action| action.kind != plan::ActionKind::Skip)
+            .cloned()
+            .collect();
+        let executable = Arc::new(plan::BuiltPlan {
+            actions,
+            skipped: built.skipped,
+            inferred: built.inferred,
+        });
+        *self.progress.lock().unwrap() = ProgressState::default();
+        self.cancel.store(false, Ordering::SeqCst);
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        let state_sender = sender.clone();
+        let first_observer_sender = sender.clone();
+        let cancel = self.cancel.clone();
+        let progress = self.progress.clone();
+        let mode = self.mode;
+        let target = self.source_for_mode();
+        let dt_mode = self.options.dt_mode;
+        let converter = dtprep::AdobeDngConverter::new(self.options.converter.clone());
+        let archive_dt = archive_prep_dt(self.mode, &self.options);
+        let (log_path, manifest_path) = run_paths();
+        thread::spawn(move || {
+            let mut observer = ProgressObserver {
+                state: progress.clone(),
+                sender: first_observer_sender,
+            };
+            let result = exec::run_plan(
+                &executable,
+                exec::RunContext {
+                    cancel: Some(&cancel),
+                    observer: Some(&mut observer.observer()),
+                    log_path,
+                    manifest_path,
+                },
+            );
+            let mut result = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    let _ = sender.send(Worker::Failed(error.to_string()));
+                    return;
+                }
+            };
+            if archive_dt && !result.cancelled {
+                let mut observer = ProgressObserver {
+                    state: progress.clone(),
+                    sender: state_sender,
+                };
+                match dtprep::prepare(
+                    &target,
+                    &target,
+                    dt_mode,
+                    &converter,
+                    Some(&mut observer),
+                    Some(&cancel),
+                ) {
+                    Ok(prepared) => {
+                        result.failed += prepared.failed;
+                        result.cancelled |= prepared.cancelled;
+                    }
+                    Err(error) => {
+                        let mut state = progress.lock().unwrap();
+                        state.log(error.to_string());
+                        result.failed += 1;
+                    }
+                }
+            }
+            let mut state = progress.lock().unwrap();
+            state.result = Some(result.clone());
+            for failure in state.failures.clone() {
+                let _ = &failure;
+            }
+            drop(state);
+            let _ = sender.send(Worker::Finished(result));
+        });
+        let _ = mode;
+    }
+
+    fn source_for_mode(&self) -> PathBuf {
+        if self.mode == Mode::Archive {
+            PathBuf::from(&self.source)
+        } else {
+            PathBuf::from(&self.target)
+        }
+    }
+
+    fn switch_mode(&mut self, previous: Mode) {
+        if !self.ui_state.handle(UiEvent::ModeSwitched) {
+            self.mode = previous;
+            return;
+        }
+        self.plan = None;
+        self.dt_count = 0;
+        self.pending_plan = None;
+        self.confirm_answer = None;
+        self.receiver = None;
+        *self.progress.lock().unwrap() = ProgressState::default();
+        self.message.clear();
+    }
+
+    fn pick(&mut self, source: bool) {
+        let (sender, receiver) = mpsc::channel();
+        self.pick_receiver = Some(receiver);
+        thread::spawn(move || {
+            let path = rfd::FileDialog::new().pick_folder();
+            let _ = sender.send((path, source));
+        });
+    }
+
+    fn test_connections(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        self.test_receiver = Some(receiver);
+        self.test_results = None;
+        let settings = self.draft_settings.clone();
+        thread::spawn(move || {
+            let _ = sender.send(geocode::test_connections(&settings));
+        });
+    }
+
+    fn export_csv(&mut self, built: Arc<plan::BuiltPlan>) {
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        thread::spawn(move || {
+            let path = rfd::FileDialog::new()
+                .set_file_name("photo-sort-plan.csv")
+                .save_file();
+            let result = match path {
+                Some(path) => fs::write(&path, csv_content(&built))
+                    .map(|_| path.display().to_string())
+                    .map_err(|error| error.to_string()),
+                None => Err(String::new()),
+            };
+            let _ = sender.send(Worker::Csv(result));
+        });
+    }
+
+    fn drain_workers(&mut self) {
+        if let Some(receiver) = &self.receiver {
+            while let Ok(event) = receiver.try_recv() {
+                match event {
+                    Worker::Plan(value) => {
+                        self.plan = Some(value.clone());
+                        let executable_count = value
+                            .actions
+                            .iter()
+                            .filter(|action| action.kind != plan::ActionKind::Skip)
+                            .count();
+                        self.ui_state
+                            .handle(UiEvent::PlanReady { executable_count });
+                    }
+                    Worker::DtPrep(count) => {
+                        self.dt_count = count;
+                        self.ui_state.handle(UiEvent::PlanReady {
+                            executable_count: count,
+                        });
+                    }
+                    Worker::Progress {
+                        completed,
+                        total,
+                        current,
+                    } => {
+                        self.ui_state.handle(UiEvent::Progress {
+                            completed,
+                            total,
+                            current,
+                        });
+                    }
+                    Worker::Failed(message) => {
+                        if message.is_empty() {
+                            let state = self.progress.lock().unwrap().clone();
+                            let failed = !state.failures.is_empty()
+                                || state
+                                    .result
+                                    .as_ref()
+                                    .is_some_and(|result| result.failed > 0);
+                            let cancelled =
+                                state.result.as_ref().is_some_and(|result| result.cancelled);
+                            if cancelled {
+                                self.ui_state.handle(UiEvent::Cancelled {
+                                    completed: state.completed,
+                                    total: state.total,
+                                });
+                            } else {
+                                self.ui_state.handle(UiEvent::Done {
+                                    completed: state.completed,
+                                    total: state.total,
+                                    failed,
+                                });
+                            }
+                            self.message = strings::gui_execute_finished(
+                                state.completed,
+                                state.failures.len(),
+                                cancelled,
+                            );
+                        } else {
+                            self.message = message;
+                            self.ui_state.handle(UiEvent::Error {
+                                reason: strings::GUI_RESULT_FAILED.to_string(),
+                            });
+                        }
+                    }
+                    Worker::Csv(result) => match result {
+                        Ok(path) if !path.is_empty() => self.message = path,
+                        Err(error) if !error.is_empty() => self.message = error,
+                        _ => {}
+                    },
+                    Worker::Finished(result) => {
+                        let failed =
+                            result.failed > 0 || !self.progress.lock().unwrap().failures.is_empty();
+                        if result.cancelled {
+                            self.ui_state.handle(UiEvent::Cancelled {
+                                completed: result.completed,
+                                total: result.completed + result.failed,
+                            });
+                        } else {
+                            self.ui_state.handle(UiEvent::Done {
+                                completed: result.completed,
+                                total: result.completed + result.failed,
+                                failed,
+                            });
+                        }
+                        self.message = strings::gui_execute_finished(
+                            result.completed,
+                            result.failed,
+                            result.cancelled,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(receiver) = &self.pick_receiver {
+            if let Ok((path, source)) = receiver.try_recv() {
+                if let Some(path) = path {
+                    if source {
+                        self.source = path.display().to_string();
+                    } else {
+                        self.target = path.display().to_string();
+                    }
+                }
+                self.pick_receiver = None;
+            }
+        }
+    }
+}
+
+impl App {
+    fn handle_confirmation(&mut self) {
+        if !matches!(self.ui_state.state(), UiState::Confirming { .. })
+            || self.confirm_answer.is_none()
+        {
+            return;
+        }
+        let accepted = self.confirm_answer.take().unwrap();
+        let pending = self.pending_plan.take();
+        if accepted {
+            if !self.ui_state.handle(UiEvent::ExecuteStarted) {
+                return;
+            }
+            if let Some(built) = pending {
+                self.execute_confirmed(built);
+            } else {
+                self.execute_dtprep_confirmed();
+            }
+        } else {
+            self.ui_state.handle(UiEvent::ConfirmDeclined);
         }
     }
 }
@@ -91,236 +967,1047 @@ impl From<config::GuiMode> for Mode {
     }
 }
 
+impl From<Mode> for config::GuiMode {
+    fn from(value: Mode) -> Self {
+        match value {
+            Mode::Archive => Self::Archive,
+            Mode::Dedup => Self::Dedup,
+            Mode::DtPrep => Self::DtPrep,
+        }
+    }
+}
+
+impl ProgressObserver {
+    fn observer(&mut self) -> ProgressObserver {
+        ProgressObserver {
+            state: self.state.clone(),
+            sender: self.sender.clone(),
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.drain_workers();
+        self.handle_confirmation();
+        let dropped = ui.ctx().input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect::<Vec<_>>()
+        });
+        let hovered = ui.ctx().input(|input| input.raw.hovered_files.len());
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(strings::GUI_SOURCE_DIRECTORY);
-                ui.text_edit_singleline(&mut self.source);
-                if ui.button(strings::GUI_PICK).clicked() {
-                    self.pick(true);
-                }
-                ui.separator();
-                ui.label(strings::GUI_TARGET_DIRECTORY);
-                ui.text_edit_singleline(&mut self.target);
-                if ui.button(strings::GUI_PICK).clicked() {
-                    self.pick(false);
-                }
-                ui.separator();
                 if ui.button(strings::GUI_SETTINGS).clicked() {
-                    self.message = strings::GUI_SETTINGS_NEXT_ROUND.into();
+                    self.draft_settings = self.settings.clone();
+                    self.show_about = false;
+                    self.show_settings = true;
                 }
                 if ui.button(strings::GUI_SPONSOR).clicked() {
                     if let Some((_, link)) = sponsor::SPONSORS.first() {
                         let _ = open::that(link);
                     }
                 }
+                if ui.button(strings::GUI_ABOUT).clicked() {
+                    self.show_settings = false;
+                    self.show_about = true;
+                }
+                ui.separator();
+                ui.label(self.ui_state.label());
+                ui.label(&self.message);
             });
             if self.font_missing {
                 ui.label(egui::RichText::new(strings::MISSING_CJK_FONT).color(egui::Color32::RED));
             }
         });
 
-        let proxy_route = crate::geocode::resolve_route(
-            &self.settings.proxy,
-            crate::geocode::ProviderGroup::Nominatim,
-        );
         egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(if self.offline {
-                    strings::GUI_GEOCODING_OFFLINE
+            ui.horizontal_wrapped(|ui| {
+                let amap = if self.options.offline {
+                    strings::GUI_GEO_OFFLINE
+                } else if self.settings.amap_key.is_empty() {
+                    strings::GUI_GEO_NO_KEY
                 } else {
-                    strings::GUI_GEOCODING_ONLINE
-                });
-                ui.separator();
-                ui.label(format!(
-                    "{}：{}",
-                    strings::GUI_PROXY,
-                    crate::geocode::proxy_label(&proxy_route)
+                    strings::GUI_GEO_AVAILABLE
+                };
+                let tianditu = if self.options.offline {
+                    strings::GUI_GEO_OFFLINE
+                } else if self.settings.tianditu_key.is_empty() {
+                    strings::GUI_GEO_NO_KEY
+                } else {
+                    strings::GUI_GEO_AVAILABLE
+                };
+                let nominatim = if self.options.offline {
+                    strings::GUI_GEO_OFFLINE
+                } else {
+                    strings::GUI_GEO_AVAILABLE
+                };
+                ui.label(strings::gui_provider_status(strings::GUI_GEO_AMAP, amap));
+                ui.label(strings::gui_provider_status(
+                    strings::GUI_GEO_TIANDITU,
+                    tianditu,
+                ));
+                ui.label(strings::gui_provider_status(
+                    strings::GUI_GEO_NOMINATIM,
+                    nominatim,
                 ));
                 ui.separator();
+                let route =
+                    geocode::resolve_route(&self.settings.proxy, geocode::ProviderGroup::Nominatim);
+                ui.label(format!(
+                    "{}: {}",
+                    strings::GUI_PROXY_MODE,
+                    geocode::proxy_label(&route)
+                ));
+                ui.separator();
+                ui.label(self.ui_state.label());
                 ui.label(&self.message);
             });
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            let hovered = hovered > 0;
+            let archive_mode = self.mode == Mode::Archive;
+            let mut source_event = DropZoneEvent {
+                rect: egui::Rect::NOTHING,
+                pick: false,
+            };
+            let mut target_event = None;
+            if archive_mode && directories_side_by_side(ui.available_width()) {
+                ui.columns(2, |columns| {
+                    source_event = drop_zone(
+                        &mut columns[0],
+                        strings::GUI_SOURCE_DIRECTORY,
+                        &mut self.source,
+                        self.hover_source,
+                        strings::GUI_DROP_SOURCE,
+                    );
+                    target_event = Some(drop_zone(
+                        &mut columns[1],
+                        strings::GUI_TARGET_DIRECTORY,
+                        &mut self.target,
+                        self.hover_target,
+                        strings::GUI_DROP_TARGET,
+                    ));
+                });
+            } else if archive_mode {
+                source_event = drop_zone(
+                    ui,
+                    strings::GUI_SOURCE_DIRECTORY,
+                    &mut self.source,
+                    self.hover_source,
+                    strings::GUI_DROP_SOURCE,
+                );
+                target_event = Some(drop_zone(
+                    ui,
+                    strings::GUI_TARGET_DIRECTORY,
+                    &mut self.target,
+                    self.hover_target,
+                    strings::GUI_DROP_TARGET,
+                ));
+            } else {
+                source_event = drop_zone(
+                    ui,
+                    strings::GUI_DIRECTORY,
+                    &mut self.target,
+                    self.hover_source,
+                    strings::GUI_DROP_SOURCE,
+                );
+            }
+            if source_event.pick {
+                self.pick(self.mode == Mode::Archive);
+            }
+            if target_event.is_some_and(|event| event.pick) {
+                self.pick(false);
+            }
+            let pointer = ui.input(|i| i.pointer.hover_pos().unwrap_or_default());
+            self.hover_source = hovered && source_event.rect.contains(pointer);
+            self.hover_target =
+                hovered && target_event.is_some_and(|event| event.rect.contains(pointer));
+
+            for path in &dropped {
+                if !is_folder(path) {
+                    continue;
+                }
+                if self.hover_source {
+                    self.source = path.display().to_string();
+                } else if self.hover_target {
+                    self.target = path.display().to_string();
+                }
+            }
+
+            ui.separator();
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.mode, Mode::Archive, strings::GUI_MODE_ARCHIVE);
-                ui.selectable_value(&mut self.mode, Mode::Dedup, strings::GUI_MODE_DEDUP);
-                ui.selectable_value(&mut self.mode, Mode::DtPrep, strings::GUI_MODE_DTPREP);
+                let previous_mode = self.mode;
+                let archive_changed = ui
+                    .selectable_value(&mut self.mode, Mode::Archive, strings::GUI_MODE_ARCHIVE)
+                    .changed();
+                let dedup_changed = ui
+                    .selectable_value(&mut self.mode, Mode::Dedup, strings::GUI_MODE_DEDUP)
+                    .changed();
+                let dt_prep_changed = ui
+                    .selectable_value(&mut self.mode, Mode::DtPrep, strings::GUI_MODE_DTPREP)
+                    .changed();
+                if archive_changed || dedup_changed || dt_prep_changed {
+                    self.switch_mode(previous_mode);
+                    ui.ctx().request_repaint();
+                }
             });
-            ui.add_space(8.0);
+
             if self.mode == Mode::Archive {
-                egui::Grid::new("options").show(ui, |ui| {
-                    ui.checkbox(&mut self.copy, strings::GUI_OPTION_COPY);
-                    ui.checkbox(&mut self.infer_city, strings::GUI_OPTION_INFER_CITY);
-                    ui.end_row();
-                    ui.checkbox(&mut self.use_mtime, strings::GUI_OPTION_MTIME);
-                    ui.checkbox(&mut self.offline, strings::GUI_OPTION_OFFLINE);
-                    ui.end_row();
-                    ui.checkbox(&mut self.sidecars, strings::GUI_OPTION_SIDECARS);
-                    ui.end_row();
+                ui.add_space(8.0);
+                let forced = source_forces_copy(&self.source);
+                ui.add_enabled(
+                    !forced,
+                    egui::Checkbox::new(&mut self.options.copy, strings::GUI_OPTION_COPY),
+                );
+                if forced {
+                    ui.label(
+                        egui::RichText::new(strings::GUI_FORCED_COPY).color(egui::Color32::YELLOW),
+                    );
+                }
+                ui.checkbox(&mut self.options.infer_city, strings::GUI_OPTION_INFER_CITY);
+                ui.checkbox(&mut self.options.use_mtime, strings::GUI_OPTION_MTIME);
+                ui.checkbox(&mut self.options.offline, strings::GUI_OPTION_OFFLINE);
+                ui.checkbox(&mut self.options.sidecars, strings::GUI_OPTION_SIDECARS);
+                ui.checkbox(
+                    &mut self.options.dt_prep,
+                    strings::GUI_OPTION_DTPREP_AFTER_ARCHIVE,
+                );
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_OPTION_DTPREP_MODE);
+                    let mut replace = self.options.dt_mode == dtprep::DtPrepMode::Replace;
+                    ui.selectable_value(&mut replace, true, "replace");
+                    ui.selectable_value(&mut replace, false, "dt_ready");
+                    self.options.dt_mode = if replace {
+                        dtprep::DtPrepMode::Replace
+                    } else {
+                        dtprep::DtPrepMode::DtReady
+                    };
+                });
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_OPTION_CONVERTER);
+                    let mut converter = self.options.converter.display().to_string();
+                    if ui.text_edit_singleline(&mut converter).changed() {
+                        self.options.converter = PathBuf::from(converter);
+                    }
+                });
+            } else if self.mode == Mode::DtPrep {
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_OPTION_DTPREP_MODE);
+                    let mut replace = self.options.dt_mode == dtprep::DtPrepMode::Replace;
+                    ui.selectable_value(&mut replace, true, "replace");
+                    ui.selectable_value(&mut replace, false, "dt_ready");
+                    self.options.dt_mode = if replace {
+                        dtprep::DtPrepMode::Replace
+                    } else {
+                        dtprep::DtPrepMode::DtReady
+                    };
+                });
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_OPTION_CONVERTER);
+                    let mut converter = self.settings.archive.converter.display().to_string();
+                    if ui.text_edit_singleline(&mut converter).changed() {
+                        self.settings.archive.converter = PathBuf::from(converter);
+                    }
                 });
             }
+
             ui.add_space(10.0);
-            if ui.add(egui::Button::new(strings::SCAN_AND_PLAN)).clicked() && !self.busy {
+            if ui
+                .add_enabled(
+                    !self.ui_state.is_busy(),
+                    egui::Button::new(strings::SCAN_AND_PLAN),
+                )
+                .clicked()
+            {
                 self.scan();
             }
-            ui.add_space(10.0);
-            if let Some(built) = &self.plan {
-                ui.label(strings::gui_plan_summary(
-                    built.actions.len(),
-                    built.skipped,
-                    built.inferred,
-                ));
+
+            if let Some(built) = self.plan.clone() {
+                let counts = counts_for(&built);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(strings::gui_summary_card(
+                        strings::GUI_SUMMARY_ARCHIVE,
+                        counts.archive,
+                    ));
+                    ui.label(strings::gui_summary_card(
+                        strings::GUI_SUMMARY_DUPLICATE,
+                        counts.duplicate,
+                    ));
+                    ui.label(strings::gui_summary_card(
+                        strings::GUI_SUMMARY_CONFLICT,
+                        counts.conflict,
+                    ));
+                    ui.label(strings::gui_summary_card(
+                        strings::GUI_SUMMARY_SKIP,
+                        counts.skip,
+                    ));
+                    ui.label(strings::gui_summary_card(
+                        strings::GUI_SUMMARY_INFERRED,
+                        counts.inferred,
+                    ));
+                });
+                ui.separator();
+                for (year, cities) in grouped_counts(&built) {
+                    for (city, count) in cities {
+                        ui.label(strings::gui_group_count(&year, &city, count));
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_FILTER_ALL);
+                    let mut filter = self.filter;
+                    egui::ComboBox::from_id_salt("action-filter")
+                        .selected_text(
+                            filter.map_or_else(|| strings::GUI_FILTER_ALL, |kind| kind.label()),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut filter, None, strings::GUI_FILTER_ALL);
+                            for kind in [
+                                plan::ActionKind::Archive,
+                                plan::ActionKind::Duplicate,
+                                plan::ActionKind::Conflict,
+                                plan::ActionKind::Skip,
+                                plan::ActionKind::Recycle,
+                                plan::ActionKind::Rename,
+                            ] {
+                                ui.selectable_value(&mut filter, Some(kind), kind.label());
+                            }
+                        });
+                    self.filter = filter;
+                    ui.label(strings::GUI_SEARCH);
+                    ui.text_edit_singleline(&mut self.search);
+                    if ui.button(strings::GUI_EXPORT_CSV).clicked() {
+                        let built = built.clone();
+                        self.export_csv(built);
+                    }
+                });
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("actions").striped(true).show(ui, |ui| {
-                        for action in built.actions.iter().take(500) {
+                        ui.label(strings::GUI_ACTION_COLUMN);
+                        ui.label(strings::GUI_SOURCE_COLUMN);
+                        ui.label(strings::GUI_TARGET_COLUMN);
+                        ui.end_row();
+                        for action in built
+                            .actions
+                            .iter()
+                            .filter(|action| action_matches(action, self.filter, &self.search))
+                        {
                             ui.label(action.kind.label());
                             ui.label(action.source.display().to_string());
-                            ui.label("→");
                             ui.label(action.target.display().to_string());
                             ui.end_row();
                         }
                     });
                 });
+            } else if self.dt_count > 0 {
+                ui.label(strings::gui_dt_preview(self.dt_count));
             }
+
             ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
-                if self.busy && ui.button(strings::CANCEL).clicked() {
+                if self.ui_state.can_cancel() && ui.button(strings::CANCEL).clicked() {
                     self.cancel.store(true, Ordering::SeqCst);
                 }
-                if !self.busy && self.mode != Mode::DtPrep {
-                    if let Some(built) = self.plan.clone() {
-                        if ui
-                            .button(strings::gui_execute_with_count(
-                                strings::EXECUTE,
-                                built.actions.len(),
-                            ))
-                            .clicked()
-                        {
+                if self.ui_state.can_execute() {
+                    let count = self.ui_state.executable_count().unwrap_or_default();
+                    if ui
+                        .button(strings::gui_execute_with_count(strings::EXECUTE, count))
+                        .clicked()
+                    {
+                        if let Some(built) = self.plan.clone() {
                             self.execute(built);
+                        } else {
+                            self.execute_dt_prep();
                         }
                     }
                 }
             });
         });
 
-        if let Some(receiver) = &self.receiver {
-            while let Ok(event) = receiver.try_recv() {
-                match event {
-                    Worker::Plan(value) => {
-                        self.plan = Some(value);
-                        self.busy = false;
-                    }
-                    Worker::Done(message, failures) => {
-                        self.message = message;
-                        self.busy = false;
-                        if failures > 0 {
-                            self.plan = None;
+        let state = self.progress.lock().unwrap().clone();
+        if matches!(
+            self.ui_state.state(),
+            UiState::Executing { .. }
+                | UiState::Finished { .. }
+                | UiState::Cancelled { .. }
+                | UiState::Failed { .. }
+        ) {
+            ui.ctx().request_repaint();
+            egui::Window::new(strings::GUI_EXECUTING_STATUS).show(ui.ctx(), |ui| {
+                let ratio = if state.total == 0 {
+                    0.0
+                } else {
+                    state.completed as f32 / state.total as f32
+                };
+                ui.add(egui::ProgressBar::new(ratio).show_percentage());
+                ui.label(format!("{}: {}", strings::GUI_CURRENT_FILE, state.current));
+                ui.label(strings::gui_progress(state.completed, state.total));
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for line in &state.logs {
+                            ui.label(line);
                         }
-                    }
-                    Worker::Failed(message) => {
-                        self.message = message;
-                        self.busy = false;
+                    });
+                if !state.failures.is_empty() {
+                    ui.separator();
+                    ui.label(strings::GUI_RESULT_FAILED);
+                    for line in &state.failures {
+                        ui.label(line);
                     }
                 }
-            }
+                if !self.ui_state.can_cancel() {
+                    if ui.button(strings::GUI_OPEN_TARGET).clicked() {
+                        let _ = open::that(self.source_for_mode());
+                    }
+                    if ui.button(strings::GUI_OPEN_LOGS).clicked() {
+                        if let Some(directory) = config::log_dir() {
+                            let _ = open::that(directory);
+                        }
+                    }
+                }
+            });
         }
+
+        if let UiState::Confirming { executable_count } = self.ui_state.state() {
+            let count = *executable_count;
+            let move_mode = !self.options.copy;
+            let duplicates = if self.mode == Mode::Archive {
+                PathBuf::from(&self.target).join("Duplicates")
+            } else {
+                self.source_for_mode().join("_deleted_dups")
+            };
+            egui::Window::new(strings::GUI_CONFIRM_TITLE).show(ui.ctx(), |ui| {
+                ui.label(strings::gui_confirm_message(move_mode, count, &duplicates));
+                if self.mode != Mode::DtPrep
+                    && (path_is_target(&self.source, &self.target)
+                        || target_nested(&self.source, &self.target))
+                {
+                    ui.label(
+                        egui::RichText::new(strings::GUI_CONFIRM_NESTED_WARNING)
+                            .color(egui::Color32::YELLOW),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(strings::GUI_CONFIRM_YES).clicked() {
+                        self.confirm_answer = Some(true);
+                    }
+                    if ui.button(strings::GUI_CONFIRM_NO).clicked() {
+                        self.confirm_answer = Some(false);
+                    }
+                });
+            });
+        }
+
+        if self.show_settings {
+            self.settings_dialog(ui);
+        }
+        if self.show_about {
+            egui::Window::new(strings::GUI_ABOUT)
+                .open(&mut self.show_about)
+                .show(ui.ctx(), |ui| {
+                    ui.label(strings::gui_about(crate::cli::app_version()));
+                    ui.label(strings::GUI_LICENSE);
+                    for (_, link) in sponsor::SPONSORS {
+                        if ui.link(*link).clicked() {
+                            let _ = open::that(link);
+                        }
+                    }
+                });
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sync_settings();
     }
 }
 
 impl App {
-    fn scan(&mut self) {
-        if self.mode == Mode::DtPrep {
-            self.message = strings::GUI_DTPREP_NEXT_ROUND.into();
-            self.plan = None;
-            return;
-        }
-        self.busy = true;
-        self.cancel = Arc::new(AtomicBool::new(false));
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = Some(receiver);
-        let source = if self.mode == Mode::Archive {
-            PathBuf::from(&self.source)
-        } else {
-            PathBuf::from(&self.target)
-        };
-        let target = if self.mode == Mode::Archive {
-            PathBuf::from(&self.target)
-        } else {
-            source.clone()
-        };
-        let options = self.options();
-        let settings = self.settings.clone();
-        let mode = self.mode;
-        thread::spawn(move || {
-            let result = match mode {
-                Mode::Archive => pipeline::build_archive(&source, &target, &options, &settings),
-                Mode::Dedup => pipeline::build_dedup(&source, &settings),
-                Mode::DtPrep => Err(anyhow::anyhow!(strings::GUI_DTPREP_NEXT_ROUND)),
-            };
-            match result {
-                Ok(value) => {
-                    let _ = sender.send(Worker::Plan(Arc::new(value)));
+    fn settings_dialog(&mut self, ui: &mut egui::Ui) {
+        let mut open = self.show_settings;
+        egui::Window::new(strings::GUI_SETTINGS)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                egui::Grid::new("settings").num_columns(2).show(ui, |ui| {
+                    ui.label(strings::GUI_AMAP_KEY);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.draft_settings.amap_key)
+                            .password(true),
+                    );
+                    ui.end_row();
+                    ui.label(strings::GUI_TIANDITU_KEY);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.draft_settings.tianditu_key)
+                            .password(true),
+                    );
+                    ui.end_row();
+                    ui.label(strings::GUI_PROXY_MODE);
+                    ui.horizontal(|ui| {
+                        let mode = &mut self.draft_settings.proxy.mode;
+                        ui.selectable_value(mode, config::ProxyMode::Direct, strings::PROXY_DIRECT);
+                        ui.selectable_value(mode, config::ProxyMode::System, strings::PROXY_SYSTEM);
+                        ui.selectable_value(mode, config::ProxyMode::Custom, strings::PROXY_CUSTOM);
+                    });
+                    ui.end_row();
+                    ui.label(strings::GUI_PROXY_CUSTOM_URL);
+                    ui.text_edit_singleline(&mut self.draft_settings.proxy.custom_url);
+                    ui.end_row();
+                    ui.label(strings::GUI_DOMESTIC_OVERRIDE);
+                    override_selector(ui, &mut self.draft_settings.proxy.domestic);
+                    ui.end_row();
+                    ui.label(strings::GUI_NOMINATIM_OVERRIDE);
+                    override_selector(ui, &mut self.draft_settings.proxy.nominatim);
+                    ui.end_row();
+                    ui.label(strings::GUI_PROXY_AUTO_FAILOVER);
+                    ui.checkbox(&mut self.draft_settings.proxy.auto_failover, "");
+                    ui.end_row();
+                });
+                if ui.button(strings::GUI_TEST_CONNECTION).clicked() {
+                    self.test_connections();
                 }
-                Err(error) => {
-                    let _ = sender.send(Worker::Failed(error.to_string()));
+                if let Some(receiver) = &self.test_receiver {
+                    if let Ok(results) = receiver.try_recv() {
+                        self.test_results = Some(results);
+                        self.test_receiver = None;
+                    } else {
+                        ui.label(strings::GUI_TESTING_CONNECTION);
+                    }
                 }
-            }
-        });
-    }
-
-    fn execute(&mut self, built: Arc<plan::BuiltPlan>) {
-        self.busy = true;
-        self.cancel.store(false, Ordering::SeqCst);
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = Some(receiver);
-        let cancel = self.cancel.clone();
-        thread::spawn(move || {
-            let result = exec::run_plan(
-                &built,
-                exec::RunContext {
-                    cancel: Some(&cancel),
-                    observer: None,
-                    log_path: None,
-                    manifest_path: None,
-                },
-            )
-            .unwrap_or_else(|error| {
-                let _ = sender.send(Worker::Failed(error.to_string()));
-                exec::RunResult::default()
+                if let Some(results) = &self.test_results {
+                    for (provider, status) in results {
+                        let name = provider_name(*provider);
+                        let label = match status {
+                            geocode::ConnectionStatus::Ok => strings::GUI_CONNECTION_OK,
+                            geocode::ConnectionStatus::MissingKey => {
+                                strings::GUI_CONNECTION_MISSING_KEY
+                            }
+                            geocode::ConnectionStatus::Failed => strings::GUI_CONNECTION_FAILED,
+                        };
+                        ui.label(strings::gui_test_result(name, label));
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(strings::GUI_SAVE).clicked() {
+                        self.show_settings = false;
+                        self.settings = self.draft_settings.clone();
+                        self.sync_settings();
+                    }
+                    if ui.button(strings::GUI_CLOSE).clicked() {
+                        self.show_settings = false;
+                    }
+                });
             });
-            let failures = result.failed + usize::from(result.cancelled);
-            let message = if failures == 0 {
-                strings::GUI_DONE.to_string()
-            } else {
-                strings::gui_done_with_failures(failures)
-            };
-            let _ = sender.send(Worker::Done(message, failures));
-        });
+        self.show_settings = open;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DropZoneEvent {
+    rect: egui::Rect,
+    pick: bool,
+}
+
+fn drop_zone(
+    ui: &mut egui::Ui,
+    title: &'static str,
+    value: &mut String,
+    hovered: bool,
+    hint: &'static str,
+) -> DropZoneEvent {
+    let fill = if hovered {
+        egui::Color32::from_rgb(70, 100, 150)
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let mut pick = false;
+    let response = egui::Frame::new()
+        .fill(fill)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_min_size(egui::vec2(ui.available_width(), 58.0));
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(title);
+                    let mut text = value.to_string();
+                    if ui.text_edit_singleline(&mut text).changed() {
+                        *value = text;
+                    }
+                });
+                pick |= ui.button(strings::GUI_PICK).clicked();
+                if hovered {
+                    ui.label(strings::GUI_DROP_ACTIVE);
+                } else {
+                    ui.label(hint);
+                }
+            });
+        })
+        .response;
+    DropZoneEvent {
+        rect: response.rect,
+        pick,
+    }
+}
+
+fn directories_side_by_side(available_width: f32) -> bool {
+    available_width >= DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH
+}
+
+fn override_selector(ui: &mut egui::Ui, value: &mut config::ProxyOverride) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(
+            value,
+            config::ProxyOverride::Inherit,
+            strings::GUI_PROXY_INHERIT,
+        );
+        ui.selectable_value(
+            value,
+            config::ProxyOverride::Direct,
+            strings::GUI_PROXY_FORCED_DIRECT,
+        );
+        ui.selectable_value(
+            value,
+            config::ProxyOverride::Proxy,
+            strings::GUI_PROXY_FORCED_PROXY,
+        );
+    });
+}
+
+fn provider_name(provider: geocode::ConnectionProvider) -> &'static str {
+    match provider {
+        geocode::ConnectionProvider::Amap => strings::GUI_GEO_AMAP,
+        geocode::ConnectionProvider::Tianditu => strings::GUI_GEO_TIANDITU,
+        geocode::ConnectionProvider::Nominatim => strings::GUI_GEO_NOMINATIM,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn planned_machine(executable_count: usize) -> GuiStateMachine {
+        let mut machine = GuiStateMachine::default();
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert!(machine.handle(UiEvent::PlanReady { executable_count }));
+        machine
     }
 
-    fn pick(&mut self, source: bool) {
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let path = rfd::FileDialog::new().pick_folder();
-            let _ = sender.send(path);
-        });
-        if let Ok(Some(path)) = receiver.recv() {
-            if source {
-                self.source = path.display().to_string();
-            } else {
-                self.target = path.display().to_string();
+    #[test]
+    fn archive_options_initialize_from_loaded_settings() {
+        let settings = config::ArchiveSettings {
+            copy: true,
+            infer_city: false,
+            infer_hours: 6.0,
+            use_mtime: true,
+            offline: true,
+            sidecars: true,
+            dt_prep: true,
+            dt_mode: dtprep::DtPrepMode::DtReady,
+            converter: PathBuf::from("converter"),
+        };
+        let options = UiArchiveOptions::from(&settings);
+        assert_eq!(
+            options,
+            UiArchiveOptions {
+                copy: true,
+                infer_city: false,
+                infer_hours: 6.0,
+                use_mtime: true,
+                offline: true,
+                sidecars: true,
+                dt_prep: true,
+                dt_mode: dtprep::DtPrepMode::DtReady,
+                converter: PathBuf::from("converter"),
             }
+        );
+    }
+
+    #[test]
+    fn option_toggles_change_built_and_persisted_options_together() {
+        let settings = config::ArchiveSettings {
+            copy: false,
+            infer_city: true,
+            infer_hours: 12.0,
+            use_mtime: false,
+            offline: false,
+            sidecars: false,
+            dt_prep: false,
+            ..config::ArchiveSettings::default()
+        };
+        let mut options = UiArchiveOptions::from(&settings);
+
+        options.copy = !options.copy;
+        let mut persisted = settings.clone();
+        options.apply_to(&mut persisted);
+        let built = built_archive_options(&options, "/tmp/source");
+        assert!(options.copy && persisted.copy && built.copy);
+
+        options.infer_city = !options.infer_city;
+        persisted = settings.clone();
+        options.apply_to(&mut persisted);
+        let built = built_archive_options(&options, "/tmp/source");
+        assert!(!options.infer_city && !persisted.infer_city && !built.infer_city);
+
+        options.use_mtime = !options.use_mtime;
+        persisted = settings.clone();
+        options.apply_to(&mut persisted);
+        let built = built_archive_options(&options, "/tmp/source");
+        assert!(options.use_mtime && persisted.use_mtime && built.use_mtime);
+
+        options.sidecars = !options.sidecars;
+        persisted = settings.clone();
+        options.apply_to(&mut persisted);
+        let built = built_archive_options(&options, "/tmp/source");
+        assert!(options.sidecars && persisted.sidecars && built.sidecars);
+
+        options.dt_prep = !options.dt_prep;
+        persisted = settings.clone();
+        options.apply_to(&mut persisted);
+        assert!(options.dt_prep && persisted.dt_prep);
+        assert!(archive_prep_dt(Mode::Archive, &options));
+        assert!(!archive_prep_dt(Mode::DtPrep, &options));
+    }
+
+    #[test]
+    fn directory_zones_select_layout_by_available_width() {
+        assert!(directories_side_by_side(800.0));
+        assert!(directories_side_by_side(DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH));
+        assert!(!directories_side_by_side(
+            DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH - 1.0
+        ));
+    }
+
+    fn executing_machine() -> GuiStateMachine {
+        let mut machine = planned_machine(3);
+        assert!(machine.handle(UiEvent::ConfirmRequested));
+        assert!(machine.handle(UiEvent::ExecuteStarted));
+        machine
+    }
+
+    #[test]
+    fn plan_readiness_clears_busy_and_controls_execution_visibility() {
+        let mut machine = GuiStateMachine::default();
+        assert!(!machine.can_execute());
+        assert!(!machine.is_busy());
+
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert_eq!(
+            machine.state(),
+            &UiState::Scanning,
+            "scan_started must enter scanning"
+        );
+        assert!(machine.is_busy());
+        assert!(!machine.can_execute());
+
+        assert!(machine.handle(UiEvent::PlanReady {
+            executable_count: 3
+        }));
+        assert_eq!(
+            machine.state(),
+            &UiState::Planned {
+                executable_count: 3
+            },
+            "plan_ready must leave scanning"
+        );
+        assert!(!machine.is_busy(), "plan_ready must clear busy");
+        assert!(machine.can_execute(), "planned work must show execute");
+        assert_eq!(machine.executable_count(), Some(3));
+
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert!(machine.handle(UiEvent::PlanReady {
+            executable_count: 0
+        }));
+        assert!(!machine.is_busy());
+        assert!(!machine.can_execute(), "empty plan must hide execute");
+    }
+
+    #[test]
+    fn confirmation_and_execution_use_guarded_transitions() {
+        let mut machine = planned_machine(3);
+        assert!(machine.can_execute());
+        assert!(machine.handle(UiEvent::ConfirmRequested));
+        assert_eq!(
+            machine.state(),
+            &UiState::Confirming {
+                executable_count: 3
+            }
+        );
+        assert!(!machine.can_execute());
+        assert!(!machine.can_cancel());
+
+        assert!(machine.handle(UiEvent::ConfirmDeclined));
+        assert_eq!(
+            machine.state(),
+            &UiState::Planned {
+                executable_count: 3
+            }
+        );
+
+        assert!(machine.handle(UiEvent::ConfirmRequested));
+        assert!(machine.handle(UiEvent::ExecuteStarted));
+        assert_eq!(
+            machine.state(),
+            &UiState::Executing {
+                executable_count: 3,
+                completed: 0,
+                total: 0
+            }
+        );
+        assert!(machine.can_cancel(), "executing must show cancel");
+        assert!(!machine.can_execute(), "executing must hide execute");
+        assert!(machine.is_busy());
+
+        assert!(machine.handle(UiEvent::Progress {
+            completed: 1,
+            total: 3,
+            current: "/tmp/a.jpg".into(),
+        }));
+        assert_eq!(
+            machine.state(),
+            &UiState::Executing {
+                executable_count: 3,
+                completed: 1,
+                total: 3
+            }
+        );
+        assert!(machine.can_cancel());
+
+        assert!(machine.handle(UiEvent::Cancelled {
+            completed: 1,
+            total: 3
+        }));
+        assert_eq!(
+            machine.state(),
+            &UiState::Cancelled {
+                completed: 1,
+                total: 3
+            }
+        );
+        assert!(!machine.is_busy());
+        assert!(!machine.can_cancel());
+    }
+
+    #[test]
+    fn completion_and_errors_set_matching_terminal_states() {
+        let mut machine = executing_machine();
+        assert!(machine.handle(UiEvent::Done {
+            completed: 3,
+            total: 3,
+            failed: false,
+        }));
+        assert_eq!(
+            machine.state(),
+            &UiState::Finished {
+                completed: 3,
+                total: 3
+            }
+        );
+        assert!(!machine.is_busy());
+        assert!(!machine.can_cancel());
+
+        let mut machine = executing_machine();
+        assert!(machine.handle(UiEvent::Done {
+            completed: 2,
+            total: 3,
+            failed: true,
+        }));
+        assert!(matches!(machine.state(), UiState::Failed { .. }));
+
+        let mut machine = GuiStateMachine::default();
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert!(machine.handle(UiEvent::Error {
+            reason: "scan failed".into()
+        }));
+        assert!(matches!(machine.state(), UiState::Failed { .. }));
+        assert!(!machine.is_busy());
+    }
+
+    #[test]
+    fn finished_states_restart_scanning_and_execution_can_fail() {
+        for initial in [
+            UiState::Idle,
+            UiState::Planned {
+                executable_count: 2,
+            },
+            UiState::Finished {
+                completed: 2,
+                total: 2,
+            },
+            UiState::Cancelled {
+                completed: 1,
+                total: 2,
+            },
+            UiState::Failed {
+                reason: "previous".into(),
+            },
+        ] {
+            let mut machine = GuiStateMachine { state: initial };
+            assert!(machine.handle(UiEvent::ScanStarted));
+            assert_eq!(machine.state(), &UiState::Scanning);
+        }
+
+        let mut machine = executing_machine();
+        assert!(machine.handle(UiEvent::Error {
+            reason: "execution failed".into()
+        }));
+        assert!(matches!(machine.state(), UiState::Failed { .. }));
+    }
+
+    #[test]
+    fn mode_switch_clears_workflow_but_not_while_running() {
+        for initial in [
+            UiState::Idle,
+            UiState::Planned {
+                executable_count: 1,
+            },
+            UiState::Confirming {
+                executable_count: 1,
+            },
+            UiState::Finished {
+                completed: 1,
+                total: 1,
+            },
+            UiState::Cancelled {
+                completed: 1,
+                total: 1,
+            },
+            UiState::Failed {
+                reason: "failed".into(),
+            },
+        ] {
+            let mut machine = GuiStateMachine { state: initial };
+            assert!(machine.handle(UiEvent::ModeSwitched));
+            assert_eq!(machine.state(), &UiState::Idle);
+        }
+
+        let mut machine = GuiStateMachine::default();
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert!(!machine.handle(UiEvent::ModeSwitched));
+        assert_eq!(machine.state(), &UiState::Scanning);
+
+        let mut machine = executing_machine();
+        assert!(!machine.handle(UiEvent::ModeSwitched));
+        assert!(matches!(machine.state(), UiState::Executing { .. }));
+    }
+
+    #[test]
+    fn action_filter_and_search_match_source_or_target() {
+        let action = plan::PlanAction {
+            kind: plan::ActionKind::Archive,
+            source: PathBuf::from("/tmp/unicode space/a.jpg"),
+            target: PathBuf::from("/tmp/target/2026/a.jpg"),
+            copy: true,
+            sidecar_sources: Vec::new(),
+            skip_reason: None,
+        };
+        assert!(action_matches(
+            &action,
+            Some(plan::ActionKind::Archive),
+            "unicode"
+        ));
+        assert!(!action_matches(
+            &action,
+            Some(plan::ActionKind::Duplicate),
+            ""
+        ));
+        assert!(!action_matches(&action, None, "missing"));
+        assert!(action_matches(&action, None, "target"));
+    }
+
+    #[test]
+    fn csv_export_is_bom_utf8_and_escapes_fields() {
+        let built = plan::BuiltPlan {
+            actions: vec![plan::PlanAction {
+                kind: plan::ActionKind::Conflict,
+                source: PathBuf::from("/tmp/a,\"x\".jpg"),
+                target: PathBuf::from("/tmp/target/a.jpg"),
+                copy: true,
+                sidecar_sources: Vec::new(),
+                skip_reason: None,
+            }],
+            skipped: 1,
+            inferred: 2,
+        };
+        let csv = csv_content(&built);
+        assert!(csv.starts_with('\u{feff}'));
+        assert!(csv.contains("\"/tmp/a,\"\"x\"\".jpg\""));
+        assert!(csv.lines().count() == 2);
+    }
+
+    #[test]
+    fn nested_target_detection_uses_identity_not_strings() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("./source/target");
+        fs::create_dir_all(&target).unwrap();
+        let source = source.display().to_string();
+        let target = target.display().to_string();
+        assert!(target_nested(&source, &target));
+        assert!(path_is_target(&source, &source));
+        assert!(!path_is_target(&source, &target));
+    }
+
+    #[test]
+    fn counts_and_groups_cover_all_actions() {
+        let built = plan::BuiltPlan {
+            actions: vec![
+                archive(
+                    PathBuf::from("/src/a.jpg"),
+                    PathBuf::from("/target/2026/2026-01-01_City/a.jpg"),
+                ),
+                duplicate(
+                    PathBuf::from("/src/b.jpg"),
+                    PathBuf::from("/target/Duplicates/2026/b.jpg"),
+                ),
+                skip(PathBuf::from("/src/c.jpg")),
+            ],
+            skipped: 1,
+            inferred: 3,
+        };
+        let counts = counts_for(&built);
+        assert_eq!(counts.archive, 1);
+        assert_eq!(counts.duplicate, 1);
+        assert_eq!(counts.skip, 1);
+        assert_eq!(counts.inferred, 3);
+        let groups = grouped_counts(&built);
+        assert_eq!(groups["2026"]["2026-01-01_City"], 1);
+    }
+
+    fn archive(source: PathBuf, target: PathBuf) -> plan::PlanAction {
+        plan::PlanAction {
+            kind: plan::ActionKind::Archive,
+            source,
+            target,
+            copy: true,
+            sidecar_sources: Vec::new(),
+            skip_reason: None,
         }
     }
 
-    #[allow(dead_code)]
-    fn source_for_mode(&self) -> PathBuf {
-        if self.mode == Mode::Archive {
-            PathBuf::from(&self.source)
-        } else {
-            PathBuf::from(&self.target)
+    fn duplicate(source: PathBuf, target: PathBuf) -> plan::PlanAction {
+        plan::PlanAction {
+            kind: plan::ActionKind::Duplicate,
+            source,
+            target,
+            copy: true,
+            sidecar_sources: Vec::new(),
+            skip_reason: None,
+        }
+    }
+
+    fn skip(source: PathBuf) -> plan::PlanAction {
+        plan::PlanAction {
+            kind: plan::ActionKind::Skip,
+            source: source.clone(),
+            target: source,
+            copy: false,
+            sidecar_sources: Vec::new(),
+            skip_reason: Some(plan::SkipReason::NoTime),
         }
     }
 }

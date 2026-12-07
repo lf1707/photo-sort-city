@@ -65,7 +65,7 @@ impl Default for ProxySettings {
 pub struct ArchiveSettings {
     pub copy: bool,
     pub infer_city: bool,
-    pub infer_hours: u64,
+    pub infer_hours: f64,
     pub use_mtime: bool,
     pub offline: bool,
     pub sidecars: bool,
@@ -79,7 +79,7 @@ impl Default for ArchiveSettings {
         Self {
             copy: false,
             infer_city: true,
-            infer_hours: 12,
+            infer_hours: 12.0,
             use_mtime: false,
             offline: false,
             sidecars: false,
@@ -148,17 +148,32 @@ pub fn load_settings_from(path: &Path) -> (Settings, bool) {
 }
 
 // GUI persistence lands in the next review round; the writer itself is complete.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn save_settings(settings: &Settings) -> anyhow::Result<()> {
     let Some(path) = config_path() else {
         anyhow::bail!(crate::strings::CONFIG_DIR_UNAVAILABLE);
     };
+    save_settings_to(settings, &path)
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn save_settings_to(settings: &Settings, path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, serde_json::to_vec_pretty(settings)?)?;
-    std::fs::rename(&temporary, &path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 
@@ -215,12 +230,16 @@ pub fn merge_shell_keys(text: &str, keys: &mut BTreeMap<String, String>) {
         if !matches!(name, "AMAP_KEY" | "TIANDITU_KEY") || keys.contains_key(name) {
             continue;
         }
-        let mut value = raw_value.trim();
-        for quote in ['"', '\''] {
-            if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
-                value = &value[1..value.len() - 1];
+        let value = raw_value.trim();
+        let value = if matches!(value.chars().next(), Some('"') | Some('\'')) {
+            let quote = value.chars().next().unwrap();
+            match value[1..].find(quote) {
+                Some(end) => value[1..1 + end].to_string(),
+                None => value.trim_matches(quote).to_string(),
             }
-        }
+        } else {
+            value.split_whitespace().next().unwrap_or("").to_string()
+        };
         if !value.is_empty() {
             keys.insert(name.to_string(), value.to_string());
         }
@@ -261,5 +280,36 @@ mod tests {
         );
         assert_eq!(keys.get("AMAP_KEY").map(String::as_str), Some("alpha key"));
         assert_eq!(keys.get("TIANDITU_KEY").map(String::as_str), Some("beta"));
+    }
+
+    #[test]
+    fn shell_key_stops_at_inline_comment() {
+        let mut keys = BTreeMap::new();
+        merge_shell_keys("export AMAP_KEY=abc # comment\n", &mut keys);
+        assert_eq!(keys.get("AMAP_KEY").map(String::as_str), Some("abc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_settings_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            amap_key: "secret".into(),
+            ..Settings::default()
+        };
+        save_settings_to(&settings, &path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let (loaded, corrupt) = load_settings_from(&path);
+        assert!(!corrupt);
+        assert_eq!(loaded.amap_key, "secret");
+        let mut names = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
     }
 }

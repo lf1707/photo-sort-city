@@ -125,23 +125,48 @@ fn parse(
     let mut proxy_url = None;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--dry-run" => dry_run = true,
-            "--copy" => copy = true,
-            "--move" => copy = false,
+            "--dry-run" => {
+                require_command(&command, &["archive", "dedup"], "--dry-run")?;
+                dry_run = true;
+            }
+            "--copy" => {
+                require_command(&command, &["archive"], "--copy")?;
+                copy = true;
+            }
+            "--move" => {
+                require_command(&command, &["archive"], "--move")?;
+                copy = false;
+            }
             "--infer-city" => {
+                require_command(&command, &["archive", "dedup"], "--infer-city")?;
                 infer_city = true;
                 if let Some(value) = arguments.clone().next() {
-                    if let Ok(hours) = value.parse::<u64>() {
+                    if let Ok(hours) = value.parse::<f64>() {
                         infer_hours = hours;
                         arguments.next();
                     }
                 }
             }
-            "--no-infer-city" => infer_city = false,
-            "--mtime" => use_mtime = true,
-            "--offline" => offline = true,
-            "--sidecars" => sidecars = true,
-            "--dt-prep" => dt_prep = true,
+            "--no-infer-city" => {
+                require_command(&command, &["archive", "dedup"], "--no-infer-city")?;
+                infer_city = false;
+            }
+            "--mtime" => {
+                require_command(&command, &["archive"], "--mtime")?;
+                use_mtime = true;
+            }
+            "--offline" => {
+                require_command(&command, &["archive", "dedup"], "--offline")?;
+                offline = true;
+            }
+            "--sidecars" => {
+                require_command(&command, &["archive"], "--sidecars")?;
+                sidecars = true;
+            }
+            "--dt-prep" => {
+                require_command(&command, &["archive"], "--dt-prep")?;
+                dt_prep = true;
+            }
             "--dt-prep-mode" => {
                 dt_mode = arguments
                     .next()
@@ -246,6 +271,14 @@ fn only_path(values: &[String]) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(&values[0]))
 }
 
+fn require_command(command: &str, allowed: &[&str], option: &str) -> anyhow::Result<()> {
+    if allowed.contains(&command) {
+        Ok(())
+    } else {
+        anyhow::bail!("{}", strings::cli_option_not_supported(option, command))
+    }
+}
+
 fn execute(command: Command, settings: config::Settings) -> anyhow::Result<i32> {
     match command {
         Command::MetaDump { root } => run_meta_dump(&root),
@@ -276,16 +309,31 @@ fn execute(command: Command, settings: config::Settings) -> anyhow::Result<i32> 
                 print_plan(&built);
                 return Ok(0);
             }
-            let run = run_with_manifest(&built)?;
-            let mut failures = run.failed + usize::from(run.cancelled);
+            let mut failures = Vec::new();
+            let (run, log_path, manifest_path) = run_with_manifest(&built, &mut failures)?;
+            print_failures(&failures);
+            println!(
+                "{}\n{}",
+                strings::cli_path_label(strings::RUN_LOG, &log_path),
+                strings::cli_path_label(strings::RUN_MANIFEST, &manifest_path)
+            );
+            let mut failure_count = run.failed + usize::from(run.cancelled);
             if dt_prep && !run.cancelled {
                 let converter = dtprep::AdobeDngConverter::new(settings.archive.converter.clone());
                 let cancel = AtomicBool::new(false);
                 let prepared =
                     dtprep::prepare(&target, &target, dt_mode, &converter, None, Some(&cancel))?;
-                failures += prepared.failed;
+                println!(
+                    "{}",
+                    strings::cli_dtprep_result(
+                        prepared.processed,
+                        prepared.skipped,
+                        prepared.failed
+                    )
+                );
+                failure_count += prepared.failed;
             }
-            Ok(if failures == 0 { 0 } else { 1 })
+            Ok(if failure_count == 0 { 0 } else { 1 })
         }
         Command::Dedup { root, dry_run } => {
             let built = pipeline::build_dedup(&root, &settings)?;
@@ -293,7 +341,14 @@ fn execute(command: Command, settings: config::Settings) -> anyhow::Result<i32> 
                 print_plan(&built);
                 return Ok(0);
             }
-            let run = run_with_manifest(&built)?;
+            let mut failures = Vec::new();
+            let (run, log_path, manifest_path) = run_with_manifest(&built, &mut failures)?;
+            print_failures(&failures);
+            println!(
+                "{}\n{}",
+                strings::cli_path_label(strings::RUN_LOG, &log_path),
+                strings::cli_path_label(strings::RUN_MANIFEST, &manifest_path)
+            );
             Ok(if run.failed == 0 && !run.cancelled {
                 0
             } else {
@@ -303,17 +358,47 @@ fn execute(command: Command, settings: config::Settings) -> anyhow::Result<i32> 
     }
 }
 
-fn run_with_manifest(built: &plan::BuiltPlan) -> anyhow::Result<exec::RunResult> {
+fn run_with_manifest(
+    built: &plan::BuiltPlan,
+    errors: &mut Vec<String>,
+) -> anyhow::Result<(exec::RunResult, PathBuf, PathBuf)> {
     let (log_path, manifest_path) = run_files()?;
-    exec::run_plan(
+    let log_path = log_path.expect("run_files always returns a log path");
+    let manifest_path = manifest_path.expect("run_files always returns a manifest path");
+    let mut observer = CliFailureObserver {
+        messages: Vec::new(),
+    };
+    let result = exec::run_plan(
         built,
         exec::RunContext {
             cancel: None,
-            observer: None,
-            log_path,
-            manifest_path,
+            observer: Some(&mut observer),
+            log_path: Some(log_path.clone()),
+            manifest_path: Some(manifest_path.clone()),
         },
-    )
+    )?;
+    *errors = observer.messages;
+    Ok((result, log_path, manifest_path))
+}
+
+struct CliFailureObserver {
+    messages: Vec<String>,
+}
+
+impl exec::RunObserver for CliFailureObserver {
+    fn progress(&mut self, _completed: usize, _total: usize, _current: &std::path::Path) {}
+
+    fn log(&mut self, level: exec::RunLogLevel, message: &str) {
+        if level == exec::RunLogLevel::Error {
+            self.messages.push(message.to_string());
+        }
+    }
+}
+
+fn print_failures(messages: &[String]) {
+    for message in messages {
+        eprintln!("{}", strings::cli_failure(message));
+    }
 }
 
 fn run_files() -> anyhow::Result<(Option<PathBuf>, Option<PathBuf>)> {
@@ -372,22 +457,54 @@ fn collect_meta_dump(root: &std::path::Path) -> anyhow::Result<Vec<serde_json::V
 }
 
 fn print_plan(built: &plan::BuiltPlan) {
+    let (hash_failed, no_time) =
+        built
+            .actions
+            .iter()
+            .fold((0, 0), |(hash, time), action| match action.skip_reason {
+                Some(plan::SkipReason::HashFailed) => (hash + 1, time),
+                Some(plan::SkipReason::NoTime) => (hash, time + 1),
+                None => (hash, time),
+            });
     for action in &built.actions {
+        let action_label = match action.skip_reason {
+            Some(reason) => format!("{}：{}", action.kind.label(), reason.label()),
+            None => action.kind.label().to_string(),
+        };
         println!(
             "[{}] {} -> {}",
-            action.kind.label(),
-            action.source.display(),
-            action.target.display()
+            action_label,
+            display_path(&action.source).display(),
+            display_path(&action.target).display()
+        );
+    }
+    if !built.actions.is_empty() {
+        println!(
+            "{}",
+            strings::cli_plan_summary(
+                built.actions.len(),
+                built.skipped,
+                built.inferred,
+                built.actions.first().is_some_and(|action| action.copy),
+                hash_failed,
+                no_time
+            )
         );
     }
 }
 
+fn display_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::collect_meta_dump;
+    use super::{collect_meta_dump, parse, Command};
+    use crate::config;
     use exif::experimental::Writer;
     use exif::{Field, In, Tag, Value};
     use std::io::Cursor;
+    use std::path::PathBuf;
     use tempfile::tempdir;
 
     #[test]
@@ -432,5 +549,54 @@ mod tests {
             output[1]["datetime"],
             serde_json::json!("2026-06-09T08:01:02")
         );
+    }
+
+    fn empty_settings() -> config::Settings {
+        config::Settings::default()
+    }
+
+    #[test]
+    fn infer_city_accepts_fractional_hours() {
+        let args = vec![
+            "src".into(),
+            "target".into(),
+            "--infer-city".into(),
+            "1.5".into(),
+        ];
+        let (command, _) = parse(args, &empty_settings()).unwrap();
+        let Command::Archive { options, .. } = command else {
+            panic!("expected archive");
+        };
+        assert_eq!(options.infer_hours, 1.5);
+    }
+
+    #[test]
+    fn archive_only_options_are_rejected_by_other_commands() {
+        let settings = empty_settings();
+        for argument in ["--copy", "--mtime", "--sidecars"] {
+            let args = vec!["dedup".into(), "root".into(), argument.into()];
+            assert!(parse(args, &settings).is_err(), "{argument} accepted");
+        }
+        let args = vec![
+            "dt-prep".into(),
+            "root".into(),
+            "--infer-city".into(),
+            "1".into(),
+        ];
+        assert!(parse(args, &settings).is_err());
+    }
+
+    #[test]
+    fn settings_are_used_for_dedup_city_inference() {
+        let mut settings = empty_settings();
+        settings.archive.infer_city = false;
+        settings.archive.infer_hours = 4.5;
+        let (command, effective) = parse(vec!["dedup".into(), "root".into()], &settings).unwrap();
+        let Command::Dedup { root, .. } = command else {
+            panic!("expected dedup");
+        };
+        assert_eq!(root, PathBuf::from("root"));
+        assert!(!effective.archive.infer_city);
+        assert_eq!(effective.archive.infer_hours, 4.5);
     }
 }

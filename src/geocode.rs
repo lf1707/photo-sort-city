@@ -198,7 +198,7 @@ impl<'a, T: HttpTransport> ReverseGeocoder<'a, T> {
         city
     }
 
-    fn amap(&mut self, lat: f64, lon: f64) -> Option<String> {
+    pub(crate) fn amap(&mut self, lat: f64, lon: f64) -> Option<String> {
         if self.settings.amap_key.is_empty() {
             return None;
         }
@@ -210,7 +210,7 @@ impl<'a, T: HttpTransport> ReverseGeocoder<'a, T> {
         amap_city(&value)
     }
 
-    fn tianditu(&mut self, lat: f64, lon: f64) -> Option<String> {
+    pub(crate) fn tianditu(&mut self, lat: f64, lon: f64) -> Option<String> {
         if self.settings.tianditu_key.is_empty() {
             return None;
         }
@@ -223,6 +223,7 @@ impl<'a, T: HttpTransport> ReverseGeocoder<'a, T> {
         for attempt in 0..=2 {
             let value = self.request(Provider::TIANDITU, ProviderGroup::Domestic, url.clone())?;
             if tianditu_rate_limited(&value) && attempt < 2 {
+                self.sleeper.sleep(Duration::from_millis(500));
                 continue;
             }
             return tianditu_city(&value);
@@ -230,7 +231,7 @@ impl<'a, T: HttpTransport> ReverseGeocoder<'a, T> {
         None
     }
 
-    fn nominatim(&mut self, lat: f64, lon: f64) -> Option<String> {
+    pub(crate) fn nominatim(&mut self, lat: f64, lon: f64) -> Option<String> {
         let url = format!(
             "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat}&lon={lon}&accept-language=zh"
         );
@@ -312,7 +313,7 @@ pub fn amap_city(data: &Value) -> Option<String> {
     let province = string_value(component.get("province"));
     let country = string_value(component.get("country"));
     if city.as_deref().is_some_and(|value| !value.is_empty()) {
-        return Some(clean_city(city.as_deref()?));
+        return cleaned_nonempty(city.as_deref()?);
     }
     fallback_city(province.as_deref(), country.as_deref())
 }
@@ -326,7 +327,7 @@ pub fn tianditu_city(data: &Value) -> Option<String> {
     let province = string_value(component.get("province"));
     let country = string_value(component.get("nation"));
     if city.as_deref().is_some_and(|value| !value.is_empty()) {
-        return Some(clean_city(city.as_deref()?));
+        return cleaned_nonempty(city.as_deref()?);
     }
     fallback_city(province.as_deref(), country.as_deref())
 }
@@ -351,9 +352,97 @@ pub fn nominatim_city(data: &Value) -> Option<String> {
                 return Some(clean_city(&state));
             }
         }
-        return Some(clean_city(&value));
+        let cleaned = clean_city(&value);
+        return (!cleaned.is_empty()).then_some(cleaned);
     }
     None
+}
+
+fn cleaned_nonempty(value: &str) -> Option<String> {
+    let cleaned = clean_city(value);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+pub fn validate_proxy_settings(settings: &ProxySettings) -> anyhow::Result<()> {
+    if settings.mode == ProxyMode::Custom && !settings.custom_url.is_empty() {
+        validate_proxy_address(&settings.custom_url)?;
+    }
+    if matches!(settings.domestic, ProxyOverride::Proxy) && !settings.custom_url.is_empty() {
+        validate_proxy_address(&settings.custom_url)?;
+    }
+    if matches!(settings.nominatim, ProxyOverride::Proxy) && !settings.custom_url.is_empty() {
+        validate_proxy_address(&settings.custom_url)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConnectionProvider {
+    Amap,
+    Tianditu,
+    Nominatim,
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    Ok,
+    MissingKey,
+    Failed,
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn test_connections(settings: &Settings) -> BTreeMap<ConnectionProvider, ConnectionStatus> {
+    let transport = ReqwestTransport::default();
+    let mut sleeper = ThreadSleeper;
+    let mut cache = GeocodeCache::default();
+    let mut geocoder = ReverseGeocoder::new(settings, &transport, &mut cache, &mut sleeper);
+    let mut statuses = BTreeMap::new();
+    statuses.insert(
+        ConnectionProvider::Amap,
+        if settings.amap_key.is_empty() {
+            ConnectionStatus::MissingKey
+        } else if geocoder.amap(31.2304, 121.4737).is_some() {
+            ConnectionStatus::Ok
+        } else {
+            ConnectionStatus::Failed
+        },
+    );
+    statuses.insert(
+        ConnectionProvider::Tianditu,
+        if settings.tianditu_key.is_empty() {
+            ConnectionStatus::MissingKey
+        } else if geocoder.tianditu(31.2304, 121.4737).is_some() {
+            ConnectionStatus::Ok
+        } else {
+            ConnectionStatus::Failed
+        },
+    );
+    statuses.insert(
+        ConnectionProvider::Nominatim,
+        if geocoder.nominatim(51.5074, -0.1278).is_some() {
+            ConnectionStatus::Ok
+        } else {
+            ConnectionStatus::Failed
+        },
+    );
+    statuses
+}
+
+fn validate_proxy_address(address: &str) -> anyhow::Result<()> {
+    let has_scheme = ["http://", "https://", "socks5://", "socks5h://"]
+        .iter()
+        .any(|scheme| address.starts_with(scheme));
+    if has_scheme && reqwest::Proxy::all(address).is_ok() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "{}: {}",
+            crate::strings::INVALID_PROXY_ADDRESS,
+            address
+        ))
+    }
 }
 
 fn status_text(data: &Value) -> Option<String> {
@@ -470,7 +559,9 @@ pub fn proxy_label(route: &ProxyRoute) -> String {
 
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn mask_proxy(address: &str) -> String {
-    if let Some((credentials, rest)) = address.split_once('@') {
+    if let Some(index) = address.rfind('@') {
+        let credentials = &address[..index];
+        let rest = &address[index + 1..];
         let scheme = credentials
             .split_once("://")
             .map(|(scheme, _)| format!("{scheme}://"))
@@ -496,6 +587,9 @@ fn percent_encode(value: &str) -> String {
 pub fn clean_city(input: &str) -> String {
     let mut value = input.trim().to_string();
     for suffix in ["特别行政区", "自治区", "自治州", "地区", "盟", "省", "市"] {
+        if value == suffix {
+            return String::new();
+        }
         if value.chars().count() > suffix.chars().count() && value.ends_with(suffix) {
             let remove_at = value.len() - suffix.len();
             value.replace_range(remove_at.., "");
@@ -536,8 +630,14 @@ fn is_windows_reserved_name(value: &str) -> bool {
     matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON" | "PRN" | "AUX" | "NUL"
-    ) || (stem.len() == 3 && stem.eq_ignore_ascii_case("COM"))
-        || (stem.len() == 3 && stem.eq_ignore_ascii_case("LPT"))
+    ) || is_reserved_device_stem(stem)
+}
+
+fn is_reserved_device_stem(stem: &str) -> bool {
+    let stem = stem.to_ascii_uppercase();
+    stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem[3..].parse::<u8>().is_ok()
 }
 
 #[cfg(test)]
@@ -771,5 +871,40 @@ mod tests {
         assert_eq!(clean_city("CON:"), "_CON");
         assert_eq!(clean_city("COM1"), "_COM1");
         assert_eq!(clean_city("杭州. "), "杭州");
+    }
+
+    #[test]
+    fn empty_and_suffix_only_city_names_are_not_cached_as_success() {
+        assert_eq!(clean_city("市"), "");
+        assert_eq!(nominatim_city(&json!({"address": {"city": ""}})), None);
+        assert_eq!(
+            amap_city(&json!({"status": 1, "regeocode": {
+                "addressComponent": {"city": "市", "province": "浙江省"}
+            }})),
+            None
+        );
+    }
+
+    #[test]
+    fn windows_reserved_names_are_detected_with_extensions() {
+        assert_eq!(clean_city("COM1.txt"), "_COM1.txt");
+        assert_eq!(clean_city("lpt9.dat"), "_lpt9.dat");
+    }
+
+    #[test]
+    fn proxy_addresses_without_scheme_are_rejected_and_credentials_are_masked() {
+        let invalid = ProxySettings {
+            mode: ProxyMode::Custom,
+            custom_url: "127.0.0.1:8080".into(),
+            ..ProxySettings::default()
+        };
+        assert!(validate_proxy_settings(&invalid).is_err());
+        let settings = ProxySettings {
+            mode: ProxyMode::Custom,
+            custom_url: "socks5://127.0.0.1:1080".into(),
+            ..ProxySettings::default()
+        };
+        assert!(validate_proxy_settings(&settings).is_ok());
+        assert_eq!(mask_proxy("user:pass@127.0.0.1:1080"), "***@127.0.0.1:1080");
     }
 }

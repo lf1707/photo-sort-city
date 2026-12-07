@@ -54,7 +54,7 @@ struct RunRecord {
     error: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RunResult {
     pub completed: usize,
     pub failed: usize,
@@ -92,11 +92,11 @@ pub fn run_plan(plan: &BuiltPlan, mut context: RunContext<'_>) -> anyhow::Result
             observer.progress(index, total, &action.source);
         }
         let outcome = match action.kind {
-            ActionKind::Skip => Ok(()),
+            ActionKind::Skip => Ok(Vec::new()),
             _ => run_action(action),
         };
         match outcome {
-            Ok(()) => {
+            Ok(warnings) => {
                 result.completed += 1;
                 let message = format!(
                     "{}: {} -> {}",
@@ -107,6 +107,10 @@ pub fn run_plan(plan: &BuiltPlan, mut context: RunContext<'_>) -> anyhow::Result
                 logger.info(&message);
                 if let Some(observer) = context.observer.as_deref_mut() {
                     observer.log(RunLogLevel::Info, &message);
+                    for warning in warnings {
+                        logger.warning(&warning);
+                        observer.log(RunLogLevel::Warning, &warning);
+                    }
                 }
                 records.push(record(action, RunStatus::Success, None));
             }
@@ -131,7 +135,12 @@ pub fn run_plan(plan: &BuiltPlan, mut context: RunContext<'_>) -> anyhow::Result
             observer.progress(total, total, Path::new(""));
         }
     }
-    write_manifest(&context.manifest_path, &records)?;
+    let manifest_result = write_manifest(&context.manifest_path, &records);
+    if let (Some(observer), Err(error)) = (context.observer.as_deref_mut(), manifest_result) {
+        let message = format!("{}: {error}", crate::strings::MANIFEST_WRITE_FAILED);
+        logger.error(&message);
+        observer.log(RunLogLevel::Error, &message);
+    }
     logger.info(&format!(
         "{} {} {} {}",
         crate::strings::RUN_FINISHED,
@@ -186,6 +195,10 @@ impl RunLogger {
         self.write(RunLogLevel::Error, message);
     }
 
+    fn warning(&mut self, message: &str) {
+        self.write(RunLogLevel::Warning, message);
+    }
+
     fn write(&mut self, level: RunLogLevel, message: &str) {
         if self.file.is_none() {
             return;
@@ -223,13 +236,31 @@ fn write_manifest(path: &Option<PathBuf>, records: &[RunRecord]) -> anyhow::Resu
     Ok(())
 }
 
-fn run_action(action: &PlanAction) -> anyhow::Result<()> {
+fn run_action(action: &PlanAction) -> anyhow::Result<Vec<String>> {
     transfer(&action.source, &action.target, action.copy)?;
+    let mut warnings = Vec::new();
     for sidecar in &action.sidecar_sources {
-        let target = sidecar_target(&action.source, &action.target, sidecar)?;
-        transfer(sidecar, &target, action.copy)?;
+        let target = match sidecar_target(&action.source, &action.target, sidecar) {
+            Ok(target) => target,
+            Err(error) => {
+                warnings.push(format!(
+                    "{}: {}: {error}",
+                    crate::strings::EXEC_SIDECAR_FAILED,
+                    sidecar.display()
+                ));
+                continue;
+            }
+        };
+        if let Err(error) = transfer(sidecar, &target, action.copy) {
+            warnings.push(format!(
+                "{}: {} -> {}: {error}",
+                crate::strings::EXEC_SIDECAR_FAILED,
+                sidecar.display(),
+                target.display()
+            ));
+        }
     }
-    Ok(())
+    Ok(warnings)
 }
 
 fn transfer(source: &Path, target: &Path, copy: bool) -> anyhow::Result<()> {
@@ -269,12 +300,25 @@ fn transfer(source: &Path, target: &Path, copy: bool) -> anyhow::Result<()> {
 fn copy_preserving_mtime(source: &Path, target: &Path) -> anyhow::Result<()> {
     let modified = fs::metadata(source)?.modified()?;
     let temporary = temporary_target(target)?;
-    let mut input = File::open(source)?;
-    let mut output = File::create(&temporary)?;
-    copy(&mut input, &mut output)?;
-    let file = File::options().write(true).open(&temporary)?;
-    file.set_times(fs::FileTimes::new().set_modified(modified))?;
+    let result = copy_to_temporary(source, &temporary, modified);
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return result;
+    }
     fs::rename(&temporary, target)?;
+    Ok(())
+}
+
+fn copy_to_temporary(
+    source: &Path,
+    temporary: &Path,
+    modified: std::time::SystemTime,
+) -> anyhow::Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = File::create(temporary)?;
+    copy(&mut input, &mut output)?;
+    let file = File::options().write(true).open(temporary)?;
+    file.set_times(fs::FileTimes::new().set_modified(modified))?;
     Ok(())
 }
 
@@ -361,6 +405,7 @@ mod tests {
             target,
             copy,
             sidecar_sources,
+            skip_reason: None,
         }
     }
 
@@ -478,6 +523,65 @@ mod tests {
             fs::read(dir.path().join("target/2026/IMG_0002_1.dng.xmp")).unwrap(),
             b"new-sidecar"
         );
+    }
+
+    #[test]
+    fn sidecar_failure_after_media_transfer_is_a_warning_not_action_failure() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("photo.jpg");
+        let target = dir.path().join("target/photo.jpg");
+        let missing_sidecar = dir.path().join("missing.xmp");
+        fs::write(&source, b"photo").unwrap();
+        let plan = BuiltPlan {
+            actions: vec![action(
+                ActionKind::Archive,
+                source,
+                target,
+                true,
+                vec![missing_sidecar],
+            )],
+            skipped: 0,
+            inferred: 0,
+        };
+        let result = run_plan(&plan, RunContext::default()).unwrap();
+        assert_eq!(result.completed, 1);
+        assert_eq!(result.failed, 0);
+    }
+
+    #[test]
+    fn failed_copy_removes_its_temporary_file() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("unreadable.jpg");
+        let target = dir.path().join("target.jpg");
+        fs::write(&source, b"photo").unwrap();
+        let mut permissions = fs::metadata(&source).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o000);
+        }
+        fs::set_permissions(&source, permissions).unwrap();
+        let result = copy_preserving_mtime(&source, &target);
+        #[cfg(unix)]
+        assert!(result.is_err());
+        let leftovers = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("photo_sort_city.tmp")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&source).unwrap().permissions();
+            permissions.set_mode(0o644);
+            fs::set_permissions(&source, permissions).unwrap();
+        }
     }
 
     #[test]

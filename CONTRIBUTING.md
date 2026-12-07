@@ -9,7 +9,7 @@
 
 - Rust stable（macOS / Windows / Linux）
 - Linux GUI 构建依赖：GTK3 / X11 / xkbcommon / Mesa 等开发包
-- 本地依赖会进入仓库根目录 `.cargo-home`（已被忽略）
+- 依赖由 Cargo 按你的环境正常管理；`Cargo.lock` 必须提交。
 
 ```sh
 cargo fmt --all -- --check

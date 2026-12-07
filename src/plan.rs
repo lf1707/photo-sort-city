@@ -33,13 +33,29 @@ pub struct PlanAction {
     pub target: PathBuf,
     pub copy: bool,
     pub sidecar_sources: Vec<PathBuf>,
+    pub skip_reason: Option<SkipReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    HashFailed,
+    NoTime,
+}
+
+impl SkipReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HashFailed => strings::SKIP_HASH_FAILED,
+            Self::NoTime => strings::SKIP_NO_TIME,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct ArchiveOptions {
     pub copy: bool,
     pub infer_city: bool,
-    pub infer_hours: u64,
+    pub infer_hours: f64,
     pub use_mtime: bool,
     pub offline: bool,
     pub sidecars: bool,
@@ -50,7 +66,7 @@ impl Default for ArchiveOptions {
         Self {
             copy: false,
             infer_city: true,
-            infer_hours: 12,
+            infer_hours: 12.0,
             use_mtime: false,
             offline: false,
             sidecars: false,
@@ -61,14 +77,14 @@ impl Default for ArchiveOptions {
 #[derive(Debug, Clone, Copy)]
 pub struct DedupOptions {
     pub infer_city: bool,
-    pub infer_hours: u64,
+    pub infer_hours: f64,
 }
 
 impl Default for DedupOptions {
     fn default() -> Self {
         Self {
             infer_city: true,
-            infer_hours: 12,
+            infer_hours: 12.0,
         }
     }
 }
@@ -102,7 +118,6 @@ pub trait PlanFileStore {
 }
 
 pub fn plan_archive(
-    _source: &Path,
     target: &Path,
     entries: &[MediaEntry],
     options: &ArchiveOptions,
@@ -121,6 +136,7 @@ pub fn plan_archive(
                 target: entry.path.clone(),
                 copy: false,
                 sidecar_sources: Vec::new(),
+                skip_reason: Some(SkipReason::HashFailed),
             });
             continue;
         };
@@ -137,6 +153,7 @@ pub fn plan_archive(
                 target: entry.path.clone(),
                 copy: options.copy,
                 sidecar_sources: Vec::new(),
+                skip_reason: Some(SkipReason::NoTime),
             });
             continue;
         };
@@ -183,6 +200,7 @@ pub fn plan_archive(
             target: final_destination,
             copy: options.copy,
             sidecar_sources: sidecar_sources(entry, options),
+            skip_reason: None,
         });
     }
     Ok(plan)
@@ -207,6 +225,7 @@ pub fn plan_dedup(
                 target: entry.path.clone(),
                 copy: false,
                 sidecar_sources: Vec::new(),
+                skip_reason: Some(SkipReason::HashFailed),
             });
             continue;
         };
@@ -223,6 +242,7 @@ pub fn plan_dedup(
                 target: entry.path.clone(),
                 copy: false,
                 sidecar_sources: Vec::new(),
+                skip_reason: Some(SkipReason::NoTime),
             });
             continue;
         };
@@ -245,7 +265,7 @@ pub fn plan_dedup(
             (
                 ActionKind::Recycle,
                 unique_name(
-                    &recycle_path(root, &entry.path),
+                    &recycle_path(root, &entry.path)?,
                     "__dup",
                     &mut reserved_targets,
                     store,
@@ -259,7 +279,7 @@ pub fn plan_dedup(
                 (
                     ActionKind::Recycle,
                     unique_name(
-                        &recycle_path(root, &entry.path),
+                        &recycle_path(root, &entry.path)?,
                         "__dup",
                         &mut reserved_targets,
                         store,
@@ -285,6 +305,7 @@ pub fn plan_dedup(
             target: destination,
             copy: false,
             sidecar_sources: Vec::new(),
+            skip_reason: None,
         });
     }
     Ok(plan)
@@ -329,9 +350,11 @@ fn duplicate_path(
     unique_name(&path, "_", reserved, store)
 }
 
-fn recycle_path(root: &Path, source: &Path) -> PathBuf {
-    let relative = source.strip_prefix(root).unwrap_or(source);
-    root.join("_deleted_dups").join(relative)
+fn recycle_path(root: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+    let relative = source
+        .strip_prefix(root)
+        .map_err(|_| anyhow::anyhow!(strings::PLAN_PATH_OUTSIDE_ROOT))?;
+    Ok(root.join("_deleted_dups").join(relative))
 }
 
 fn unique_name(
@@ -361,9 +384,9 @@ fn unique_name(
 pub fn infer_city(
     datetime: NaiveDateTime,
     timeline: &[(NaiveDateTime, String)],
-    hours: u64,
+    hours: f64,
 ) -> Option<String> {
-    let window = Duration::hours(hours as i64);
+    let window = Duration::seconds((hours * 3_600.0).round() as i64);
     let mut cities = HashSet::new();
     for (time, city) in timeline {
         if (*time - datetime).abs() <= window {
@@ -501,15 +524,8 @@ mod tests {
             entry(&PathBuf::from("/src/new.jpg"), b"new", time),
             entry(&PathBuf::from("/src/new-second.jpg"), b"new", time),
         ];
-        let plan = plan_archive(
-            &PathBuf::from("/src"),
-            &root,
-            &entries,
-            &options(),
-            &CityContext::default(),
-            &store,
-        )
-        .unwrap();
+        let plan =
+            plan_archive(&root, &entries, &options(), &CityContext::default(), &store).unwrap();
         let by_source: HashMap<_, _> = plan
             .actions
             .iter()
@@ -577,7 +593,7 @@ mod tests {
             &entries,
             &DedupOptions {
                 infer_city: false,
-                infer_hours: 12,
+                infer_hours: 12.0,
             },
             &CityContext::default(),
             &store,
@@ -649,7 +665,6 @@ mod tests {
             city_by_path: HashMap::new(),
         };
         let plan = plan_archive(
-            &PathBuf::from("/src"),
             &PathBuf::from("/target"),
             &entries,
             &ArchiveOptions {
@@ -679,7 +694,6 @@ mod tests {
             timeline: vec![(datetime, "上海".into())],
         };
         let plan = plan_archive(
-            &PathBuf::from("/src"),
             &PathBuf::from("/target"),
             &entries,
             &ArchiveOptions {
@@ -719,5 +733,23 @@ mod tests {
         let mut store = MemoryStore::default();
         store.insert(&path, b"occupied");
         assert!(unique_name(&path, "_", &mut reserved, &store).is_err());
+    }
+
+    #[test]
+    fn dedup_entry_outside_root_is_an_error_not_a_silent_no_op() {
+        let root = PathBuf::from("/dedup");
+        let time = time();
+        let entries = vec![
+            entry(&PathBuf::from("/outside/a.jpg"), b"same", time),
+            entry(&PathBuf::from("/outside/b.jpg"), b"same", time),
+        ];
+        let result = plan_dedup(
+            &root,
+            &entries,
+            &DedupOptions::default(),
+            &CityContext::default(),
+            &MemoryStore::default(),
+        );
+        assert!(result.is_err());
     }
 }
