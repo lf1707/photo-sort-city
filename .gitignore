@@ -1,5 +1,7 @@
 # Rust
 /target/
+# Per-workspace cargo home used when a sandboxed agent builds this project.
+/.cargo-home/
 **/*.rs.bk
 *.pdb
 
