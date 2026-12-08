@@ -496,6 +496,37 @@ fn run_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     )
 }
 
+fn sponsors_dir() -> Option<PathBuf> {
+    config::project_dirs().map(|dirs| dirs.config_dir().join("sponsors"))
+}
+
+fn sponsor_image_path(name: &str) -> Option<PathBuf> {
+    let file_name = match name {
+        strings::GUI_SPONSOR_WECHAT => "wechat.png",
+        strings::GUI_SPONSOR_ALIPAY => "alipay.png",
+        _ => return None,
+    };
+    sponsors_dir().map(|directory| directory.join(file_name))
+}
+
+fn load_sponsor_texture(
+    context: &egui::Context,
+    name: &'static str,
+) -> Option<egui::TextureHandle> {
+    let image = image::open(sponsor_image_path(name)?).ok()?;
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let pixels = rgba
+        .pixels()
+        .map(|pixel| egui::Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
+        .collect();
+    Some(context.load_texture(
+        format!("sponsor-{name}"),
+        egui::ColorImage::new([width as usize, height as usize], pixels),
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
 pub struct App {
     mode: Mode,
     ui_state: GuiStateMachine,
@@ -506,6 +537,8 @@ pub struct App {
     draft_settings: config::Settings,
     show_settings: bool,
     show_about: bool,
+    sponsor_textures: BTreeMap<&'static str, egui::TextureHandle>,
+    sponsor_zoom: Option<&'static str>,
     plan: Option<Arc<plan::BuiltPlan>>,
     dt_count: usize,
     progress: Arc<Mutex<ProgressState>>,
@@ -533,6 +566,12 @@ impl App {
         let mut settings = loaded.settings;
         config::apply_shell_keys(&mut settings);
         let mode = settings.last_mode.into();
+        let mut sponsor_textures = BTreeMap::new();
+        for &(name, _) in sponsor::SPONSORS {
+            if let Some(texture) = load_sponsor_texture(&context.egui_ctx, name) {
+                sponsor_textures.insert(name, texture);
+            }
+        }
         Self {
             source: settings.last_source.display().to_string(),
             target: settings.last_target.display().to_string(),
@@ -543,6 +582,8 @@ impl App {
             draft_settings: settings,
             show_settings: false,
             show_about: false,
+            sponsor_textures,
+            sponsor_zoom: None,
             plan: None,
             dt_count: 0,
             progress: Arc::new(Mutex::new(ProgressState::default())),
@@ -1006,11 +1047,6 @@ impl eframe::App for App {
                     self.show_about = false;
                     self.show_settings = true;
                 }
-                if ui.button(strings::GUI_SPONSOR).clicked() {
-                    if let Some((_, link)) = sponsor::SPONSORS.first() {
-                        let _ = open::that(link);
-                    }
-                }
                 if ui.button(strings::GUI_ABOUT).clicked() {
                     self.show_settings = false;
                     self.show_about = true;
@@ -1069,245 +1105,211 @@ impl eframe::App for App {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            let hovered = hovered > 0;
-            let archive_mode = self.mode == Mode::Archive;
-            let mut source_event = DropZoneEvent {
-                rect: egui::Rect::NOTHING,
-                pick: false,
-            };
-            let mut target_event = None;
-            if archive_mode && directories_side_by_side(ui.available_width()) {
-                ui.columns(2, |columns| {
+            let scan = egui::Button::new(egui::RichText::new(strings::SCAN_AND_PLAN).strong())
+                .min_size(egui::vec2(190.0, 34.0));
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.ui_state.is_busy(), scan).clicked() {
+                    self.scan();
+                }
+                ui.add_space(8.0);
+                ui.label(self.ui_state.label());
+            });
+
+            let previous_mode = self.mode;
+            let mut requested_mode = None;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for (mode, label) in [
+                    (Mode::Archive, strings::GUI_MODE_ARCHIVE),
+                    (Mode::Dedup, strings::GUI_MODE_DEDUP),
+                    (Mode::DtPrep, strings::GUI_MODE_DTPREP),
+                ] {
+                    if mode_tab(ui, self.mode == mode, label).clicked() {
+                        requested_mode = Some(mode);
+                    }
+                }
+            });
+            if let Some(mode) = requested_mode.filter(|mode| *mode != previous_mode) {
+                self.mode = mode;
+                self.switch_mode(previous_mode);
+            }
+
+            tab_frame(ui, |ui| {
+                ui.strong(strings::GUI_TAB_OPTIONS);
+                ui.add_space(6.0);
+                let hovered = hovered > 0;
+                let archive_mode = self.mode == Mode::Archive;
+                let mut source_event = DropZoneEvent {
+                    rect: egui::Rect::NOTHING,
+                    pick: false,
+                };
+                let mut target_event = None;
+                if archive_mode && directories_side_by_side(ui.available_width()) {
+                    ui.columns(2, |columns| {
+                        source_event = drop_zone(
+                            &mut columns[0],
+                            strings::GUI_SOURCE_DIRECTORY,
+                            &mut self.source,
+                            self.hover_source,
+                            strings::GUI_DROP_SOURCE,
+                        );
+                        target_event = Some(drop_zone(
+                            &mut columns[1],
+                            strings::GUI_TARGET_DIRECTORY,
+                            &mut self.target,
+                            self.hover_target,
+                            strings::GUI_DROP_TARGET,
+                        ));
+                    });
+                } else if archive_mode {
                     source_event = drop_zone(
-                        &mut columns[0],
+                        ui,
                         strings::GUI_SOURCE_DIRECTORY,
                         &mut self.source,
                         self.hover_source,
                         strings::GUI_DROP_SOURCE,
                     );
                     target_event = Some(drop_zone(
-                        &mut columns[1],
+                        ui,
                         strings::GUI_TARGET_DIRECTORY,
                         &mut self.target,
                         self.hover_target,
                         strings::GUI_DROP_TARGET,
                     ));
-                });
-            } else if archive_mode {
-                source_event = drop_zone(
-                    ui,
-                    strings::GUI_SOURCE_DIRECTORY,
-                    &mut self.source,
-                    self.hover_source,
-                    strings::GUI_DROP_SOURCE,
-                );
-                target_event = Some(drop_zone(
-                    ui,
-                    strings::GUI_TARGET_DIRECTORY,
-                    &mut self.target,
-                    self.hover_target,
-                    strings::GUI_DROP_TARGET,
-                ));
-            } else {
-                source_event = drop_zone(
-                    ui,
-                    strings::GUI_DIRECTORY,
-                    &mut self.target,
-                    self.hover_source,
-                    strings::GUI_DROP_SOURCE,
-                );
-            }
-            if source_event.pick {
-                self.pick(self.mode == Mode::Archive);
-            }
-            if target_event.is_some_and(|event| event.pick) {
-                self.pick(false);
-            }
-            let pointer = ui.input(|i| i.pointer.hover_pos().unwrap_or_default());
-            self.hover_source = hovered && source_event.rect.contains(pointer);
-            self.hover_target =
-                hovered && target_event.is_some_and(|event| event.rect.contains(pointer));
-
-            for path in &dropped {
-                if !is_folder(path) {
-                    continue;
-                }
-                if self.hover_source {
-                    self.source = path.display().to_string();
-                } else if self.hover_target {
-                    self.target = path.display().to_string();
-                }
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                let previous_mode = self.mode;
-                let archive_changed = ui
-                    .selectable_value(&mut self.mode, Mode::Archive, strings::GUI_MODE_ARCHIVE)
-                    .changed();
-                let dedup_changed = ui
-                    .selectable_value(&mut self.mode, Mode::Dedup, strings::GUI_MODE_DEDUP)
-                    .changed();
-                let dt_prep_changed = ui
-                    .selectable_value(&mut self.mode, Mode::DtPrep, strings::GUI_MODE_DTPREP)
-                    .changed();
-                if archive_changed || dedup_changed || dt_prep_changed {
-                    self.switch_mode(previous_mode);
-                    ui.ctx().request_repaint();
-                }
-            });
-
-            if self.mode == Mode::Archive {
-                ui.add_space(8.0);
-                let forced = source_forces_copy(&self.source);
-                ui.add_enabled(
-                    !forced,
-                    egui::Checkbox::new(&mut self.options.copy, strings::GUI_OPTION_COPY),
-                );
-                if forced {
-                    ui.label(
-                        egui::RichText::new(strings::GUI_FORCED_COPY).color(egui::Color32::YELLOW),
+                } else {
+                    source_event = drop_zone(
+                        ui,
+                        strings::GUI_DIRECTORY,
+                        &mut self.target,
+                        self.hover_source,
+                        strings::GUI_DROP_SOURCE,
                     );
                 }
-                ui.checkbox(&mut self.options.infer_city, strings::GUI_OPTION_INFER_CITY);
-                ui.checkbox(&mut self.options.use_mtime, strings::GUI_OPTION_MTIME);
-                ui.checkbox(&mut self.options.offline, strings::GUI_OPTION_OFFLINE);
-                ui.checkbox(&mut self.options.sidecars, strings::GUI_OPTION_SIDECARS);
-                ui.checkbox(
-                    &mut self.options.dt_prep,
-                    strings::GUI_OPTION_DTPREP_AFTER_ARCHIVE,
-                );
-                ui.horizontal(|ui| {
-                    ui.label(strings::GUI_OPTION_DTPREP_MODE);
-                    let mut replace = self.options.dt_mode == dtprep::DtPrepMode::Replace;
-                    ui.selectable_value(&mut replace, true, "replace");
-                    ui.selectable_value(&mut replace, false, "dt_ready");
-                    self.options.dt_mode = if replace {
-                        dtprep::DtPrepMode::Replace
-                    } else {
-                        dtprep::DtPrepMode::DtReady
-                    };
-                });
-                ui.horizontal(|ui| {
-                    ui.label(strings::GUI_OPTION_CONVERTER);
-                    let mut converter = self.options.converter.display().to_string();
-                    if ui.text_edit_singleline(&mut converter).changed() {
-                        self.options.converter = PathBuf::from(converter);
-                    }
-                });
-            } else if self.mode == Mode::DtPrep {
-                ui.horizontal(|ui| {
-                    ui.label(strings::GUI_OPTION_DTPREP_MODE);
-                    let mut replace = self.options.dt_mode == dtprep::DtPrepMode::Replace;
-                    ui.selectable_value(&mut replace, true, "replace");
-                    ui.selectable_value(&mut replace, false, "dt_ready");
-                    self.options.dt_mode = if replace {
-                        dtprep::DtPrepMode::Replace
-                    } else {
-                        dtprep::DtPrepMode::DtReady
-                    };
-                });
-                ui.horizontal(|ui| {
-                    ui.label(strings::GUI_OPTION_CONVERTER);
-                    let mut converter = self.settings.archive.converter.display().to_string();
-                    if ui.text_edit_singleline(&mut converter).changed() {
-                        self.settings.archive.converter = PathBuf::from(converter);
-                    }
-                });
-            }
+                if source_event.pick {
+                    self.pick(self.mode == Mode::Archive);
+                }
+                if target_event.is_some_and(|event| event.pick) {
+                    self.pick(false);
+                }
+                let pointer = ui.input(|i| i.pointer.hover_pos().unwrap_or_default());
+                self.hover_source = hovered && source_event.rect.contains(pointer);
+                self.hover_target =
+                    hovered && target_event.is_some_and(|event| event.rect.contains(pointer));
 
-            ui.add_space(10.0);
-            if ui
-                .add_enabled(
-                    !self.ui_state.is_busy(),
-                    egui::Button::new(strings::SCAN_AND_PLAN),
-                )
-                .clicked()
-            {
-                self.scan();
-            }
-
-            if let Some(built) = self.plan.clone() {
-                let counts = counts_for(&built);
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(strings::gui_summary_card(
-                        strings::GUI_SUMMARY_ARCHIVE,
-                        counts.archive,
-                    ));
-                    ui.label(strings::gui_summary_card(
-                        strings::GUI_SUMMARY_DUPLICATE,
-                        counts.duplicate,
-                    ));
-                    ui.label(strings::gui_summary_card(
-                        strings::GUI_SUMMARY_CONFLICT,
-                        counts.conflict,
-                    ));
-                    ui.label(strings::gui_summary_card(
-                        strings::GUI_SUMMARY_SKIP,
-                        counts.skip,
-                    ));
-                    ui.label(strings::gui_summary_card(
-                        strings::GUI_SUMMARY_INFERRED,
-                        counts.inferred,
-                    ));
-                });
-                ui.separator();
-                for (year, cities) in grouped_counts(&built) {
-                    for (city, count) in cities {
-                        ui.label(strings::gui_group_count(&year, &city, count));
+                for path in &dropped {
+                    if !is_folder(path) {
+                        continue;
+                    }
+                    if self.hover_source {
+                        self.source = path.display().to_string();
+                    } else if self.hover_target {
+                        self.target = path.display().to_string();
                     }
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(strings::GUI_FILTER_ALL);
-                    let mut filter = self.filter;
-                    egui::ComboBox::from_id_salt("action-filter")
-                        .selected_text(
-                            filter.map_or_else(|| strings::GUI_FILTER_ALL, |kind| kind.label()),
-                        )
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut filter, None, strings::GUI_FILTER_ALL);
-                            for kind in [
-                                plan::ActionKind::Archive,
-                                plan::ActionKind::Duplicate,
-                                plan::ActionKind::Conflict,
-                                plan::ActionKind::Skip,
-                                plan::ActionKind::Recycle,
-                                plan::ActionKind::Rename,
-                            ] {
-                                ui.selectable_value(&mut filter, Some(kind), kind.label());
-                            }
-                        });
-                    self.filter = filter;
-                    ui.label(strings::GUI_SEARCH);
-                    ui.text_edit_singleline(&mut self.search);
-                    if ui.button(strings::GUI_EXPORT_CSV).clicked() {
-                        let built = built.clone();
-                        self.export_csv(built);
+
+                ui.add_space(8.0);
+                group_frame(ui, strings::GUI_OPTION_GROUP, |ui| match self.mode {
+                    Mode::Archive => {
+                        let forced = source_forces_copy(&self.source);
+                        archive_options(ui, &mut self.options, forced);
+                    }
+                    Mode::Dedup => {
+                        ui.label(strings::GUI_OPTION_GROUP_READY);
+                    }
+                    Mode::DtPrep => {
+                        dt_prep_options(ui, &mut self.options);
                     }
                 });
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("actions").striped(true).show(ui, |ui| {
-                        ui.label(strings::GUI_ACTION_COLUMN);
-                        ui.label(strings::GUI_SOURCE_COLUMN);
-                        ui.label(strings::GUI_TARGET_COLUMN);
-                        ui.end_row();
-                        for action in built
-                            .actions
-                            .iter()
-                            .filter(|action| action_matches(action, self.filter, &self.search))
-                        {
-                            ui.label(action.kind.label());
-                            ui.label(action.source.display().to_string());
-                            ui.label(action.target.display().to_string());
-                            ui.end_row();
+
+                ui.add_space(8.0);
+                group_frame(ui, strings::GUI_PLAN_GROUP, |ui| {
+                    if let Some(built) = self.plan.clone() {
+                        let counts = counts_for(&built);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(strings::gui_summary_card(
+                                strings::GUI_SUMMARY_ARCHIVE,
+                                counts.archive,
+                            ));
+                            ui.label(strings::gui_summary_card(
+                                strings::GUI_SUMMARY_DUPLICATE,
+                                counts.duplicate,
+                            ));
+                            ui.label(strings::gui_summary_card(
+                                strings::GUI_SUMMARY_CONFLICT,
+                                counts.conflict,
+                            ));
+                            ui.label(strings::gui_summary_card(
+                                strings::GUI_SUMMARY_SKIP,
+                                counts.skip,
+                            ));
+                            ui.label(strings::gui_summary_card(
+                                strings::GUI_SUMMARY_INFERRED,
+                                counts.inferred,
+                            ));
+                        });
+                        ui.separator();
+                        for (year, cities) in grouped_counts(&built) {
+                            for (city, count) in cities {
+                                ui.label(strings::gui_group_count(&year, &city, count));
+                            }
                         }
-                    });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(strings::GUI_FILTER_ALL);
+                            let mut filter = self.filter;
+                            egui::ComboBox::from_id_salt("action-filter")
+                                .selected_text(
+                                    filter.map_or_else(
+                                        || strings::GUI_FILTER_ALL,
+                                        |kind| kind.label(),
+                                    ),
+                                )
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut filter, None, strings::GUI_FILTER_ALL);
+                                    for kind in [
+                                        plan::ActionKind::Archive,
+                                        plan::ActionKind::Duplicate,
+                                        plan::ActionKind::Conflict,
+                                        plan::ActionKind::Skip,
+                                        plan::ActionKind::Recycle,
+                                        plan::ActionKind::Rename,
+                                    ] {
+                                        ui.selectable_value(&mut filter, Some(kind), kind.label());
+                                    }
+                                });
+                            self.filter = filter;
+                            ui.label(strings::GUI_SEARCH);
+                            ui.text_edit_singleline(&mut self.search);
+                            if ui.button(strings::GUI_EXPORT_CSV).clicked() {
+                                let built = built.clone();
+                                self.export_csv(built);
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("actions").striped(true).show(ui, |ui| {
+                                    ui.label(strings::GUI_ACTION_COLUMN);
+                                    ui.label(strings::GUI_SOURCE_COLUMN);
+                                    ui.label(strings::GUI_TARGET_COLUMN);
+                                    ui.end_row();
+                                    for action in built.actions.iter().filter(|action| {
+                                        action_matches(action, self.filter, &self.search)
+                                    }) {
+                                        ui.label(action.kind.label());
+                                        ui.label(action.source.display().to_string());
+                                        ui.label(action.target.display().to_string());
+                                        ui.end_row();
+                                    }
+                                });
+                            });
+                    } else if self.dt_count > 0 {
+                        ui.label(strings::gui_dt_preview(self.dt_count));
+                    } else {
+                        ui.label(strings::GUI_PLAN_EMPTY);
+                    }
                 });
-            } else if self.dt_count > 0 {
-                ui.label(strings::gui_dt_preview(self.dt_count));
-            }
+            });
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
                 if self.ui_state.can_cancel() && ui.button(strings::CANCEL).clicked() {
@@ -1412,13 +1414,55 @@ impl eframe::App for App {
                 .open(&mut self.show_about)
                 .show(ui.ctx(), |ui| {
                     ui.label(strings::gui_about(crate::cli::app_version()));
+                    ui.separator();
+                    ui.label(strings::GUI_ABOUT_INTRO);
+                    ui.label(strings::GUI_ABOUT_FEATURES);
+                    ui.label(strings::GUI_ABOUT_DEVELOPER);
                     ui.label(strings::GUI_LICENSE);
-                    for (_, link) in sponsor::SPONSORS {
-                        if ui.link(*link).clicked() {
+                    ui.separator();
+                    ui.label(strings::GUI_SPONSOR_INTRO);
+                    for (name, link) in sponsor::SPONSORS {
+                        if ui.button(*name).clicked() {
                             let _ = open::that(link);
                         }
                     }
+                    let directory = sponsors_dir()
+                        .unwrap_or_else(|| std::env::temp_dir().join("Photo Sort City/sponsors"));
+                    ui.label(strings::gui_sponsor_qr_missing(&directory));
+                    ui.columns(2, |columns| {
+                        show_sponsor_qr(
+                            &mut columns[0],
+                            &mut self.sponsor_zoom,
+                            strings::GUI_SPONSOR_WECHAT,
+                            &self.sponsor_textures,
+                        );
+                        show_sponsor_qr(
+                            &mut columns[1],
+                            &mut self.sponsor_zoom,
+                            strings::GUI_SPONSOR_ALIPAY,
+                            &self.sponsor_textures,
+                        );
+                    });
                 });
+        }
+        if let Some(name) = self.sponsor_zoom {
+            if let Some(texture) = self.sponsor_textures.get(name) {
+                let mut open = true;
+                egui::Window::new(name)
+                    .open(&mut open)
+                    .show(ui.ctx(), |ui| {
+                        ui.add(
+                            egui::Image::from_texture(egui::load::SizedTexture::new(
+                                texture.id(),
+                                egui::vec2(420.0, 420.0),
+                            ))
+                            .max_size(egui::vec2(420.0, 420.0)),
+                        );
+                    });
+                if !open {
+                    self.sponsor_zoom = None;
+                }
+            }
         }
     }
 
@@ -1558,6 +1602,180 @@ fn directories_side_by_side(available_width: f32) -> bool {
     available_width >= DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH
 }
 
+fn tab_frame<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(52, 80, 125)))
+        .corner_radius(egui::CornerRadius::same(14))
+        .inner_margin(12.0)
+        .show(ui, add_contents)
+}
+
+fn group_frame<R>(
+    ui: &mut egui::Ui,
+    title: &'static str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(62, 96, 150)))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(10.0)
+        .shadow(egui::Shadow {
+            offset: [0, 0],
+            blur: 16,
+            spread: 0,
+            color: egui::Color32::from_rgba_unmultiplied(37, 99, 235, 28),
+        })
+        .show(ui, |ui| {
+            ui.strong(title);
+            ui.add_space(6.0);
+            add_contents(ui)
+        })
+}
+
+fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
+    let visuals = ui.visuals();
+    let (fill, stroke) = if selected {
+        (visuals.selection.bg_fill, visuals.selection.stroke)
+    } else {
+        (
+            visuals.faint_bg_color,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(52, 80, 125)),
+        )
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(14, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(96.0);
+            ui.strong(label)
+        })
+        .response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn archive_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions, forced: bool) {
+    ui.columns(2, |columns| {
+        columns[0].vertical(|ui| {
+            ui.add_enabled(
+                !forced,
+                egui::Checkbox::new(&mut options.copy, strings::GUI_OPTION_COPY),
+            );
+            if forced {
+                ui.label(
+                    egui::RichText::new(strings::GUI_FORCED_COPY).color(egui::Color32::YELLOW),
+                );
+            }
+        });
+        columns[1].vertical(|ui| {
+            ui.checkbox(&mut options.infer_city, strings::GUI_OPTION_INFER_CITY);
+            ui.add_enabled_ui(options.infer_city, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(strings::GUI_OPTION_INFER_HOURS);
+                    let mut hours = options.infer_hours;
+                    ui.add(
+                        egui::DragValue::new(&mut hours)
+                            .speed(0.5)
+                            .range(0.0..=168.0),
+                    );
+                    options.infer_hours = hours;
+                });
+            });
+        });
+    });
+
+    ui.columns(2, |columns| {
+        columns[0].checkbox(&mut options.use_mtime, strings::GUI_OPTION_MTIME);
+        columns[1].checkbox(&mut options.offline, strings::GUI_OPTION_OFFLINE);
+    });
+    ui.columns(2, |columns| {
+        columns[0].checkbox(&mut options.sidecars, strings::GUI_OPTION_SIDECARS);
+        columns[1].checkbox(
+            &mut options.dt_prep,
+            strings::GUI_OPTION_DTPREP_AFTER_ARCHIVE,
+        );
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(strings::GUI_OPTION_DTPREP_MODE);
+        let mut replace = options.dt_mode == dtprep::DtPrepMode::Replace;
+        ui.selectable_value(&mut replace, true, "replace");
+        ui.selectable_value(&mut replace, false, "dt_ready");
+        options.dt_mode = if replace {
+            dtprep::DtPrepMode::Replace
+        } else {
+            dtprep::DtPrepMode::DtReady
+        };
+        ui.label(strings::GUI_OPTION_CONVERTER);
+        let mut converter = options.converter.display().to_string();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut converter)
+                .desired_width((ui.available_width() - 210.0).max(120.0)),
+        );
+        if response.changed() {
+            options.converter = PathBuf::from(converter);
+        }
+    });
+}
+
+fn dt_prep_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions) {
+    ui.columns(2, |columns| {
+        columns[0].vertical(|ui| {
+            ui.label(strings::GUI_OPTION_DTPREP_MODE);
+            let mut replace = options.dt_mode == dtprep::DtPrepMode::Replace;
+            ui.selectable_value(&mut replace, true, "replace");
+            ui.selectable_value(&mut replace, false, "dt_ready");
+            options.dt_mode = if replace {
+                dtprep::DtPrepMode::Replace
+            } else {
+                dtprep::DtPrepMode::DtReady
+            };
+        });
+        columns[1].vertical(|ui| {
+            ui.label(strings::GUI_OPTION_CONVERTER);
+            let mut converter = options.converter.display().to_string();
+            if ui
+                .add(egui::TextEdit::singleline(&mut converter).desired_width(ui.available_width()))
+                .changed()
+            {
+                options.converter = PathBuf::from(converter);
+            }
+        });
+    });
+}
+
+fn show_sponsor_qr(
+    ui: &mut egui::Ui,
+    zoom: &mut Option<&'static str>,
+    name: &'static str,
+    textures: &BTreeMap<&'static str, egui::TextureHandle>,
+) {
+    let Some(texture) = textures.get(name) else {
+        return;
+    };
+    let response = ui
+        .add(
+            egui::Image::from_texture(egui::load::SizedTexture::new(
+                texture.id(),
+                egui::vec2(180.0, 180.0),
+            ))
+            .max_size(egui::vec2(180.0, 180.0))
+            .sense(egui::Sense::click()),
+        )
+        .on_hover_text(strings::GUI_SPONSOR_QR_HINT);
+    if response.clicked() {
+        *zoom = Some(name);
+    }
+    ui.label(name);
+}
+
 fn override_selector(ui: &mut egui::Ui, value: &mut config::ProxyOverride) {
     ui.horizontal(|ui| {
         ui.selectable_value(
@@ -1625,6 +1843,30 @@ mod tests {
                 converter: PathBuf::from("converter"),
             }
         );
+    }
+
+    #[test]
+    fn sponsor_qr_paths_are_local_config_files() {
+        for (name, file_name) in [
+            (strings::GUI_SPONSOR_WECHAT, "wechat.png"),
+            (strings::GUI_SPONSOR_ALIPAY, "alipay.png"),
+        ] {
+            let path = sponsor_image_path(name).expect("sponsor path should be available");
+            assert_eq!(
+                path.file_name().and_then(|value| value.to_str()),
+                Some(file_name)
+            );
+            assert!(path.ends_with(Path::new("sponsors").join(file_name)));
+        }
+    }
+
+    #[test]
+    fn sponsor_missing_message_contains_directory_and_expected_files() {
+        let directory = PathBuf::from("/tmp/photo-sort-city/sponsors");
+        let message = strings::gui_sponsor_qr_missing(&directory);
+        assert!(message.contains("/tmp/photo-sort-city/sponsors"));
+        assert!(message.contains("wechat.png"));
+        assert!(message.contains("alipay.png"));
     }
 
     #[test]

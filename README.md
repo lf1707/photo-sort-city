@@ -56,6 +56,20 @@ GUI 优先使用 PingFang、Microsoft YaHei、Noto Sans CJK、文泉驿等系统
 ## 赞助
 
 - [GitHub Sponsors](https://github.com/sponsors/lf1707)
+- [PayPal](https://paypal.me/lf1707)
+
+「关于」对话框底部也会显示赞助入口。微信和支付宝收款码**不会打包进程序，也不会提交到仓库**。如果想在界面中显示收款码，请把以下两个图片文件放到系统配置目录的 `sponsors/` 子目录，然后重新启动应用：
+
+- `wechat.png`
+- `alipay.png`
+
+常见路径：
+
+- macOS：`~/Library/Application Support/lf1707.Photo-Sort-City/sponsors`
+- Windows：`%APPDATA%\lf1707\Photo Sort City\config\sponsors`
+- Linux：`~/.config/photosortcity/sponsors`
+
+没有找到图片时，「关于」对话框会显示完整目录提示；图片存在时会显示缩略图，点击可放大。
 
 ## 许可证
 

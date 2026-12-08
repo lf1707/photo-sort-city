@@ -18,12 +18,12 @@ pub const GUI_DIRECTORY: &str = "目录";
 pub const GUI_TARGET_DIRECTORY: &str = "目标目录";
 pub const GUI_PICK: &str = "选择…";
 pub const GUI_SETTINGS: &str = "设置";
-pub const GUI_SPONSOR: &str = "赞助";
 pub const GUI_MODE_ARCHIVE: &str = "归档";
 pub const GUI_MODE_DEDUP: &str = "去重清理";
 pub const GUI_MODE_DTPREP: &str = "ProRAW 预处理";
 pub const GUI_OPTION_COPY: &str = "复制模式";
 pub const GUI_OPTION_INFER_CITY: &str = "城市反推";
+pub const GUI_OPTION_INFER_HOURS: &str = "小时";
 pub const GUI_OPTION_MTIME: &str = "无拍摄时间用修改时间";
 pub const GUI_OPTION_OFFLINE: &str = "离线模式";
 pub const GUI_OPTION_SIDECARS: &str = "sidecar 随迁";
@@ -34,7 +34,7 @@ pub const GUI_HEADLESS: &str = "--gui 需要在交互式终端中运行；无参
 pub const MISSING_CJK_FONT: &str = "未找到中文字体";
 
 // CLI labels and errors.
-pub const CLI_HELP: &str = "用法:\n  photo_sort_city <源> <目标> [选项]\n  photo_sort_city dedup <根目录> [--dry-run] [--offline]\n  photo_sort_city dt-prep <根目录> [--dt-prep-mode replace|dt_ready]\n  photo_sort_city meta-dump <目录>\n  photo_sort_city --gui\n  photo_sort_city --version";
+pub const CLI_HELP: &str = "用法:\n  photo_sort_city <源> <目标> [选项]\n  photo_sort_city dedup <根目录> [--dry-run] [--offline]\n  photo_sort_city dt-prep <根目录> [--dt-prep-mode replace|dt_ready]\n  photo_sort_city meta-dump <目录>\n  photo_sort_city --gui\n  photo_sort_city --version\n\n选项:\n  --copy 启用复制（默认移动）";
 pub const CLI_MISSING_COMMAND: &str = "缺少命令";
 pub const CLI_ARCHIVE_PATHS: &str = "归档模式需要源目录和目标目录";
 pub const CLI_ONE_DIRECTORY: &str = "需要且只允许一个目录";
@@ -200,6 +200,25 @@ pub const GUI_CLOSE: &str = "关闭";
 pub const GUI_SAVE: &str = "保存";
 pub const GUI_ABOUT: &str = "关于";
 pub const GUI_LICENSE: &str = "许可证：MIT";
+pub const GUI_TAB_OPTIONS: &str = "工作区";
+pub const GUI_OPTION_GROUP: &str = "选项";
+pub const GUI_OPTION_GROUP_READY: &str = "使用「设置」中的城市反推配置。";
+pub const GUI_PLAN_GROUP: &str = "计划";
+pub const GUI_PLAN_EMPTY: &str = "扫描后会在这里显示计划。";
+pub const GUI_ABOUT_INTRO: &str =
+    "Photo Sort City 是一款本地照片整理工具，在生成计划并确认后才移动文件。";
+pub const GUI_ABOUT_FEATURES: &str = "功能：归档 / 去重清理 / ProRAW 预处理 / 命令行";
+pub const GUI_ABOUT_DEVELOPER: &str =
+    "开发者：lumfrank / lf1707。开发缘起：把多年积累的照片按地点整理清楚，同时不删除任何原件。";
+pub const GUI_SPONSOR_GITHUB: &str = "GitHub Sponsors";
+pub const GUI_SPONSOR_PAYPAL: &str = "PayPal";
+pub const GUI_SPONSOR_WECHAT: &str = "微信收款码";
+pub const GUI_SPONSOR_ALIPAY: &str = "支付宝收款码";
+pub const GUI_SPONSOR_INTRO: &str = "如果这个工具帮你节省了整理照片的时间，欢迎赞助开发。";
+pub const GUI_SPONSOR_QR_HINT: &str = "点击收款码可放大";
+pub const GUI_SPONSOR_QR_MISSING_PREFIX: &str = "未找到收款码。请把微信和支付宝码图放到";
+pub const GUI_SPONSOR_QR_MISSING_SUFFIX: &str =
+    "，文件名为 wechat.png / alipay.png 后重新打开应用。";
 pub const GUI_GEO_AMAP: &str = "高德";
 pub const GUI_GEO_TIANDITU: &str = "天地图";
 pub const GUI_GEO_NOMINATIM: &str = "Nominatim";
@@ -257,4 +276,11 @@ pub fn gui_config_saved(path: &std::path::Path) -> String {
 
 pub fn gui_about(version: &str) -> String {
     format!("{} v{version}", APP_NAME)
+}
+
+pub fn gui_sponsor_qr_missing(directory: &std::path::Path) -> String {
+    format!(
+        "{GUI_SPONSOR_QR_MISSING_PREFIX} {}\n{GUI_SPONSOR_QR_MISSING_SUFFIX}",
+        directory.display()
+    )
 }

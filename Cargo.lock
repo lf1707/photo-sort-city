@@ -2716,6 +2716,7 @@ dependencies = [
  "chrono",
  "directories",
  "eframe",
+ "image",
  "kamadak-exif",
  "open",
  "rayon",

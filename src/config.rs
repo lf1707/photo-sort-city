@@ -77,7 +77,7 @@ pub struct ArchiveSettings {
 impl Default for ArchiveSettings {
     fn default() -> Self {
         Self {
-            copy: false,
+            copy: true,
             infer_city: true,
             infer_hours: 12.0,
             use_mtime: false,
@@ -260,6 +260,11 @@ pub fn apply_shell_keys(settings: &mut Settings) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn archive_defaults_prefer_copying() {
+        assert!(ArchiveSettings::default().copy);
+    }
 
     #[test]
     fn corrupt_config_falls_back_to_defaults_and_reports_corruption() {

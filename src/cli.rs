@@ -112,7 +112,9 @@ fn parse(
         positional.push(first);
     }
     let mut dry_run = false;
-    let mut copy = settings.archive.copy;
+    // CLI intentionally defaults to move for Python-script parity; only the GUI
+    // seeds copy from settings.archive.copy.
+    let mut copy = false;
     let mut infer_city = settings.archive.infer_city;
     let mut infer_hours = settings.archive.infer_hours;
     let mut use_mtime = settings.archive.use_mtime;
@@ -568,6 +570,26 @@ mod tests {
             panic!("expected archive");
         };
         assert_eq!(options.infer_hours, 1.5);
+    }
+
+    #[test]
+    fn cli_archive_defaults_to_move_and_copy_flag_overrides() {
+        let settings = empty_settings();
+        assert!(settings.archive.copy);
+
+        let args = vec!["src".into(), "target".into()];
+        let (command, _) = parse(args, &settings).unwrap();
+        let Command::Archive { options, .. } = command else {
+            panic!("expected archive");
+        };
+        assert!(!options.copy);
+
+        let args = vec!["src".into(), "target".into(), "--copy".into()];
+        let (command, _) = parse(args, &settings).unwrap();
+        let Command::Archive { options, .. } = command else {
+            panic!("expected archive");
+        };
+        assert!(options.copy);
     }
 
     #[test]
