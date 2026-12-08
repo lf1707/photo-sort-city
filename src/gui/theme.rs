@@ -1,5 +1,12 @@
+use eframe::egui::{Theme, ThemePreference, Visuals};
+
 pub fn apply(context: &eframe::egui::Context) {
-    context.set_theme(eframe::egui::ThemePreference::Dark);
+    context.set_theme(ThemePreference::System);
+    context.set_visuals_of(Theme::Dark, dark_visuals());
+    context.set_visuals_of(Theme::Light, light_visuals());
+}
+
+pub fn dark_visuals() -> Visuals {
     let mut visuals = eframe::egui::Visuals::dark();
     visuals.panel_fill = eframe::egui::Color32::from_rgb(17, 23, 36);
     visuals.window_fill = eframe::egui::Color32::from_rgb(22, 29, 44);
@@ -10,5 +17,162 @@ pub fn apply(context: &eframe::egui::Context) {
     visuals.widgets.hovered.bg_fill = eframe::egui::Color32::from_rgb(31, 47, 78);
     visuals.widgets.active.bg_fill = eframe::egui::Color32::from_rgb(37, 99, 235);
     visuals.widgets.active.fg_stroke.color = eframe::egui::Color32::WHITE;
-    context.set_visuals(visuals);
+    visuals
+}
+
+pub fn light_visuals() -> Visuals {
+    let mut visuals = eframe::egui::Visuals::light();
+    visuals.panel_fill = eframe::egui::Color32::from_rgb(249, 250, 251);
+    visuals.window_fill = eframe::egui::Color32::from_rgb(255, 255, 255);
+    visuals.extreme_bg_color = eframe::egui::Color32::from_rgb(255, 255, 255);
+    visuals.faint_bg_color = eframe::egui::Color32::from_rgb(239, 246, 255);
+    visuals.selection.bg_fill = eframe::egui::Color32::from_rgb(37, 99, 235);
+    visuals.selection.stroke.color = eframe::egui::Color32::from_rgb(255, 255, 255);
+    visuals.widgets.hovered.bg_fill = eframe::egui::Color32::from_rgb(219, 234, 254);
+    visuals.widgets.active.bg_fill = eframe::egui::Color32::from_rgb(37, 99, 235);
+    visuals.widgets.active.fg_stroke.color = eframe::egui::Color32::from_rgb(255, 255, 255);
+    visuals.widgets.inactive.bg_fill = eframe::egui::Color32::from_rgb(248, 250, 252);
+    visuals.widgets.inactive.fg_stroke.color = eframe::egui::Color32::from_rgb(30, 41, 59);
+    visuals.widgets.noninteractive.fg_stroke.color = eframe::egui::Color32::from_rgb(30, 41, 59);
+    visuals
+}
+
+pub fn primary_button_text() -> eframe::egui::Color32 {
+    eframe::egui::Color32::WHITE
+}
+
+pub fn tab_text(
+    visuals: &eframe::egui::Visuals,
+    selected: bool,
+    hovered: bool,
+) -> eframe::egui::Color32 {
+    if selected {
+        visuals.selection.stroke.color
+    } else if !visuals.dark_mode {
+        if hovered {
+            eframe::egui::Color32::from_rgb(100, 116, 139)
+        } else {
+            eframe::egui::Color32::from_rgb(71, 85, 105)
+        }
+    } else {
+        visuals.strong_text_color()
+    }
+}
+
+pub fn field_label_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    if visuals.dark_mode {
+        visuals.strong_text_color()
+    } else {
+        eframe::egui::Color32::from_rgb(51, 65, 85)
+    }
+}
+
+pub fn group_heading_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    field_label_text(visuals)
+}
+
+pub fn primary_button_fill(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    visuals.widgets.active.bg_fill
+}
+
+pub fn frame_border(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    if visuals.dark_mode {
+        eframe::egui::Color32::from_rgb(62, 96, 150)
+    } else {
+        eframe::egui::Color32::from_rgb(147, 197, 253)
+    }
+}
+
+pub fn frame_glow(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    visuals.selection.bg_fill.gamma_multiply(0.12)
+}
+
+pub fn status_warning(context: &eframe::egui::Context) -> eframe::egui::Color32 {
+    if context.theme() == eframe::egui::Theme::Dark {
+        eframe::egui::Color32::YELLOW
+    } else {
+        eframe::egui::Color32::from_rgb(180, 83, 9)
+    }
+}
+
+pub fn status_error(context: &eframe::egui::Context) -> eframe::egui::Color32 {
+    if context.theme() == eframe::egui::Theme::Dark {
+        eframe::egui::Color32::from_rgb(248, 113, 113)
+    } else {
+        eframe::egui::Color32::from_rgb(185, 28, 28)
+    }
+}
+
+#[cfg(test)]
+fn perceived_brightness(color: eframe::egui::Color32) -> f32 {
+    0.2126 * f32::from(color.r()) + 0.7152 * f32::from(color.g()) + 0.0722 * f32::from(color.b())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_backgrounds_are_brighter_than_dark_backgrounds() {
+        let dark = dark_visuals();
+        let light = light_visuals();
+        let dark_brightness = [
+            dark.panel_fill,
+            dark.window_fill,
+            dark.extreme_bg_color,
+            dark.faint_bg_color,
+        ]
+        .map(perceived_brightness);
+        let light_brightness = [
+            light.panel_fill,
+            light.window_fill,
+            light.extreme_bg_color,
+            light.faint_bg_color,
+        ]
+        .map(perceived_brightness);
+
+        assert_ne!(dark.panel_fill, light.panel_fill);
+        assert_ne!(dark.window_fill, light.window_fill);
+        assert_ne!(dark.extreme_bg_color, light.extreme_bg_color);
+        assert_ne!(dark.faint_bg_color, light.faint_bg_color);
+        for (dark_value, light_value) in dark_brightness.into_iter().zip(light_brightness) {
+            assert!(light_value > dark_value);
+        }
+    }
+
+    #[test]
+    fn light_mode_text_colors_are_explicitly_readable() {
+        let dark = dark_visuals();
+        let light = light_visuals();
+
+        assert_eq!(primary_button_text(), eframe::egui::Color32::WHITE);
+        assert_eq!(
+            tab_text(&light, false, false),
+            eframe::egui::Color32::from_rgb(71, 85, 105)
+        );
+        assert_eq!(
+            tab_text(&light, false, true),
+            eframe::egui::Color32::from_rgb(100, 116, 139)
+        );
+        assert_eq!(
+            group_heading_text(&light),
+            eframe::egui::Color32::from_rgb(51, 65, 85)
+        );
+        assert_eq!(
+            field_label_text(&light),
+            group_heading_text(&light),
+            "field labels and group headings must use the same readable theme text color"
+        );
+        assert_eq!(
+            primary_button_fill(&light),
+            eframe::egui::Color32::from_rgb(37, 99, 235)
+        );
+
+        assert_eq!(tab_text(&dark, false, false), dark.strong_text_color());
+        assert_eq!(tab_text(&dark, false, true), dark.strong_text_color());
+        assert_eq!(tab_text(&dark, true, false), dark.selection.stroke.color);
+        assert_eq!(group_heading_text(&dark), dark.strong_text_color());
+        assert_eq!(field_label_text(&dark), dark.strong_text_color());
+        assert_eq!(primary_button_fill(&dark), dark.widgets.active.bg_fill);
+    }
 }
