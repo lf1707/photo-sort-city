@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
-日期：2026-12-07
-状态：**第 6 轮 CI 修复（serde_json audit / Windows readonly 测试）已追加到 dev 工作区，等待 Claude 提交、推送并复验 CI**
+日期：2026-12-08
+状态：**第 8 轮 G15 最终裁决已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,13 +10,13 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（最后一次已在完整验证阶段复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS |
-| `cargo test --offline --all-features` | PASS，78 tests / 0 failed / 0 ignored |
-| `cargo test --offline --no-default-features` | PASS，66 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（G15 最终裁决后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（G15 最终裁决后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（G15 最终裁决后复跑） |
+| `cargo test --offline --all-features` | PASS，82 tests / 0 failed / 0 ignored |
+| `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
-| `HOME="$(mktemp -d)" scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed；只使用脚本生成的临时文件和临时 HOME |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed |
 | `git diff --check` | PASS |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
@@ -57,6 +57,25 @@ GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / �
 | Windows readonly 测试 | 已实现并单元验证；Windows 真机验证依赖 CI | `pipeline::build_archive` 现在把两件事分开：`source_is_read_only` 只做文件系统探测，新的 `archive_copies` 只做「复制选项 / 探测结果 → 是否强制复制」决策。决策输入是 `Option<bool>`：`Some(false)` 可写、`Some(true)` 只读、`None` 探测失败或语义未知；`archive_copy_decision_covers_probe_results` 覆盖这三类输入以及显式 `--copy`。只有 `Some(true)` 或 `--copy` 强制复制，`None` 按可写处理。原来的目录权限效果测试改名 `readonly_unix_source_forces_copy_in_archive_plan` 并加 `#[cfg(unix)]`，避免把 Unix mode 位语义硬套到 Windows。 |
 
 Windows 的真机行为没有在本机验证；这次改动在代码层面的保证是：决策逻辑不接触文件系统，可在所有平台运行同一组注入测试；文件系统语义测试只编译和运行在 Unix。Windows CI 会实际编译并运行去掉 Unix 效果测试后的套件。Windows 常规目录不使用 Unix 目录写位，当前探测不能把它识别为只读，因此不强制复制；用户需要显式 `--copy`。
+
+## 第 7 轮界面美化状态（G9–G14）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G9 | 已实现；PNG 生成与缩图验证 | 新增 `assets/generate_icon.py`，用纯 Python 像素数学生成 1024×1024 RGBA PNG：深蓝渐变圆角方形、白色照片圆角框、浅蓝天空、黄色太阳和深蓝城市天际线；`assets/generate_icons.sh` 生成 `assets/icons/icon_16x16.png`、32、128、256、512。已用 `file` 确认尺寸，并查看 1024/16 两级图。GUI 启动时嵌入 256px viewport icon。macOS `.app` 仍由 `scripts/release_package.sh` 的 `make_icns` 从 PNG 生成；本沙盒直接执行打包脚本时 `iconutil` 对多组标准文件持续返回 `Invalid Iconset`（包含现有 RGB 占位图也会失败，已超过三次尝试），因此新增 PNG → `.app` 的 icns 结果必须由 Claude 在桌面/CI 复验。 |
+| G10 | 已实现；真实码图显示需 Claude 桌面验收 | 顶栏移除「赞助」。赞助渠道保留在 `src/sponsor.rs`，标签和所有新增中文文案在 `src/strings.rs`；GitHub Sponsors 后新增 PayPal。About 从配置目录 `sponsors/` 读取 `wechat.png` / `alipay.png`，只在存在时加载缩略图；点击后打开放大窗口，缺失时显示完整目录说明。README 写明机制、文件名和三平台路径。码图和 PayPal 收款凭据不入库。 |
+| G11 | 已实现；真实视觉验收待 Claude | 归档 / 去重清理 / ProRAW 预处理改为自绘 tab 头，选中态使用主题 selection 填充和描边；内容包在深色带标题圆角 Frame，计划区单独分组。切换仍先改 `Mode` 再调用 `switch_mode`，继续由第 4 轮 `ModeSwitched` 状态机拒绝扫描/执行中的切换并回滚，同时清空计划、确认、进度和消息。 |
+| G12 | 已实现；真实布局验收待 Claude | 归档选项改为两列：复制/城市反推+小时数、mtime/离线、sidecar/归档后 ProRAW；第四行占满宽度显示 ProRAW 去向和 Converter 路径。城市反推小时数用 `DragValue`，只在城市反推开启时可编辑。ProRAW 页签的去向和 Converter 路径也用两列。去重页没有本页专属选项，显示就绪说明。 |
+| G13 | 已实现；真实布局验收待 Claude | CentralPanel 顺序为顶栏 → 「扫描并生成计划」按钮区 → tab 头 → 分组框内目录、选项和计划区 → 底部右对齐执行/取消。按钮忙态仍由状态机控制。 |
+| G14 | 已实现；真实对话框布局和图片缩放需 Claude | About 保留版本号，依次显示程序简介、四项功能、开发者 lumfrank / lf1707 和开发缘起、MIT，以及 G10 赞助区（链接+本地码图逻辑）。 |
+
+主题改为固定深色底和蓝色 selection；新增 GUI-only `image` 依赖（默认仅开 PNG）用于读取用户本机赞助码图和嵌入窗口 icon。新增赞助路径/缺失文案单元测试；模式切换状态机测试继续覆盖运行中拒绝切换。`scripts/review/`、`docs/reviews/` 和 `src/meta.rs` 未改。
+
+## 第 8 轮 G15 处理状态
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G15 | 最终裁决已实现；CLI / GUI 默认值解耦 | `ArchiveSettings::default().copy` 保持 `true`，`archive_defaults_prefer_copying` 继续断言 GUI 默认复制；`UiArchiveOptions::From<&ArchiveSettings>` 仍读取该设置。`cli::parse` 的 `copy` 不再从 `settings.archive.copy` 初始化，固定先为 `false`，`--copy` 仍显式覆盖为 `true`。CLI 帮助写明「--copy 启用复制（默认移动）」。新增 CLI 测试覆盖默认移动和旗标开启复制；配置文件中的 copy 只继续影响 GUI。 |
 
 ## 第 4 轮 GUI / F27 处理状态
 
@@ -120,6 +139,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 ### 刻意差异补记
 
 - **F16**：清理模式对「已在位置上的文件」也登记哈希；Python 不登记。Rust 这样可以让后续重复判定在重扫时保持稳定，执行器仍然不移动 same-file。这是刻意差异，不是缺陷。
+- **#12**：CLI 默认移动，GUI 默认复制。两者面向不同用户；CLI 保持 Python 脚本兼容，`settings.archive.copy` 只影响 GUI，CLI 复制必须显式使用 `--copy`。
 
 ## 未实现 / 未验证
 
@@ -132,10 +152,13 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 - Windows 上常规只读源目录不会强制复制；用户需手动加 `--copy`。这是当前探测语义的平台限制，不是测试或文档遗漏。
 - 无显示环境运行 `--gui` 会按 CLI 错误退出，这是预期；不是 GUI 行为验证。
+- 本沙盒调用 `scripts/release_package.sh` 在 `make_icns` 处失败；`iconutil` 对标准 iconset 返回 `Invalid Iconset`，且对既有 RGB 占位图同样失败。新增 PNG 和各尺寸 PNG 已实际生成验证，但新增 logo 的 `.app` 内 `icon.icns` 必须在 Claude 环境复验。
 
 ## 风险
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
+- G9–G14 是视觉布局改动；Claude 需截图验收 tab 选中态、两列选项、按钮位置、分组边框、About 四段、赞助码图缺失/存在两种状态，以及 16px 图标可辨识度。
+- 新的 `image` 依赖只读取用户配置目录中的 PNG；解析失败会回到缺失文案，不把错误内容上传或写入日志。若用户放入非二维码图片，程序仍会按图片显示。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
 - Unix 只读目录判定依赖 mode 位；Windows 常规目录不能靠同一语义识别，当前会按可写处理并保留源文件路径的移动方案。Windows 用户对只读源需要显式 `--copy`；只读挂载 / ACL 的表达仍需后续观察。
 - 上一轮 QuickTime / MakerNote 解析风险未变；因 `meta.rs` 未改，Claude 可继续信任第 2 轮真实库结果，但如需最终发布可复跑。
