@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-08
-状态：**第 8 轮 G15 最终裁决已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 10 轮 G20 已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,10 +10,10 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（G15 最终裁决后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（G15 最终裁决后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（G15 最终裁决后复跑） |
-| `cargo test --offline --all-features` | PASS，82 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（G20 后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（G20 后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（G20 后复跑） |
+| `cargo test --offline --all-features` | PASS，85 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
 | `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed |
@@ -76,6 +76,24 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 | # | 状态 | 修改点与验证边界 |
 |---|---|---|
 | G15 | 最终裁决已实现；CLI / GUI 默认值解耦 | `ArchiveSettings::default().copy` 保持 `true`，`archive_defaults_prefer_copying` 继续断言 GUI 默认复制；`UiArchiveOptions::From<&ArchiveSettings>` 仍读取该设置。`cli::parse` 的 `copy` 不再从 `settings.archive.copy` 初始化，固定先为 `false`，`--copy` 仍显式覆盖为 `true`。CLI 帮助写明「--copy 启用复制（默认移动）」。新增 CLI 测试覆盖默认移动和旗标开启复制；配置文件中的 copy 只继续影响 GUI。 |
+
+## 第 9 轮界面反馈处理状态（G16–G19）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G16 | 已实现并单元验证；系统昼夜切换和真实窗口视觉待 Claude | `theme::apply` 回到 `ThemePreference::System`，并用 `set_visuals_of` 分别安装深色 / 浅色两套 visuals，`set_visuals` 不再只改当前选中主题。深色版以 `Visuals::dark()` 为基础；浅色版以 `Visuals::light()` 为基础，浅色面板 `rgb(249,250,251)`、窗口 / 输入底 `rgb(255,255,255)`、浅蓝分组底 `rgb(239,246,255)`、深灰文字、hover `rgb(219,234,254)`，蓝色主色 `rgb(37,99,235)` 保留。分组边框、分组发光、tab 选中 / 未选中描边、目录拖放高亮和警告文字改为按当前 visuals / theme 计算，不再在页签和分组 Frame 中写死深色底。`theme::light_backgrounds_are_brighter_than_dark_backgrounds` 断言四类底色不相等且浅色亮度都更高。 |
+| G17 | 已实现；真实窗口交互待 Claude | 「城市反推」checkbox 和小时数 `DragValue` 改为同一 `horizontal` 行；城市反推关闭时 `DragValue` 仍在同一行但被 `add_enabled(false)` 禁用。归档和去重清理共用该控件。 |
+| G18 | 已实现并单元验证；真实点击和截图差异待 Claude | 自定义 tab 从 hover-only `Frame` 响应改为 `egui::Button::selectable`，点击响应现在真实来自按钮；点击先经 `requested_mode` 过滤同页签，再改 `Mode` 并走第 4 轮 `ModeSwitched` 状态机。中央内容按当前 `Mode` 只 match 一个分支。新增 `tab_click_switches_content_and_current_mode_only`：模拟非当前页签点击 → 状态机回到 Idle → 渲染状态只含当前页签的目录 / 选项字段；并断言重复点击当前页签不触发切换。 |
+| G19 | 已实现；真实布局验收待 Claude | 「工作区」分组只放目录框：归档两目录，去重清理 / ProRAW 单目录。「归档选项」「去重清理选项」「ProRAW 预处理选项」分别在自己的页签渲染；归档不再显示去向和 Converter，去重清理显示自己的离线 + 城市反推 / 小时数，ProRAW 只显示去向 + Converter。归档仍保留「归档后做 ProRAW 预处理」触发项，因为它是归档流水线选项；去向和 Converter 专属于 ProRAW 页签。计划区仍为公共区域，不包含任何模式设置。 |
+
+浅色配色采用白 / 近白底、`slate-800` 级深字、`blue-500` 主色、`blue-50` / `blue-100` 分层与 hover；深色仍保留低亮度蓝黑底和同一蓝色主色。主题偏好不新增持久化配置：本轮要求是跟随系统，egui 会继续接收系统 theme 变化。
+
+## 第 10 轮界面反馈处理状态（G20）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G20 | 已实现并单元验证；真实浅色桌面截图复验待 Claude | 浅色未选中页签改为 `rgb(71,85,105)`，hover 提亮一档为 `rgb(100,116,139)`；「扫描并生成计划」按钮文字在浅色 / 深色都恒为白色；浅色分组框标题改为 `rgb(51,65,85)`。深色页签和分组标题继续使用原有强文字色，主按钮仍保持白字。`light_mode_text_colors_are_explicitly_readable` 断言上述 RGB，并断言深色模式取值不变。 |
+| G20（浅色复查漏网） | 已实现并单元验证；真实浅色桌面截图复验待 Claude | 新增 `theme::primary_button_fill`，并给「扫描并生成计划」「执行」「取消」统一通过 `primary_button` 显式设置填充，避免浅色下落回 widgets 的浅灰默认样式；浅色填充断言为蓝主色 `rgb(37,99,235)`。新增 `theme::field_label_text`，分组标题统一委托到同一主题文字色；目录输入框标题「源目录」「目标目录」不再用默认 `ui.strong` 弱文字，改为显式应用同一主题文字色。已排查 `Frame` 使用点：「工作区」及各模式选项 / 计划由 `group_frame` 统一渲染，剩余自定义 `Frame` 是目录输入框，其标题也已覆盖；深色文字色继续取 `strong_text_color`。 |
 
 ## 第 4 轮 GUI / F27 处理状态
 
@@ -157,7 +175,8 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 ## 风险
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
-- G9–G14 是视觉布局改动；Claude 需截图验收 tab 选中态、两列选项、按钮位置、分组边框、About 四段、赞助码图缺失/存在两种状态，以及 16px 图标可辨识度。
+- G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、赞助码图缺失/存在两种状态，以及 16px 图标可辨识度。
+- egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - 新的 `image` 依赖只读取用户配置目录中的 PNG；解析失败会回到缺失文案，不把错误内容上传或写入日志。若用户放入非二维码图片，程序仍会按图片显示。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
 - Unix 只读目录判定依赖 mode 位；Windows 常规目录不能靠同一语义识别，当前会按可写处理并保留源文件路径的移动方案。Windows 用户对只读源需要显式 `--copy`；只读挂载 / ACL 的表达仍需后续观察。
@@ -165,7 +184,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 6 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 9 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
