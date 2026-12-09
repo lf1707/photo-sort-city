@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 17 轮 G29 设置页签底部横排完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 18 轮 G30 设置页签回到上部并加强分组线框完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 17 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 17 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 17 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，94 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 18 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 18 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 18 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，95 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 17 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 17 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 18 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 18 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -136,7 +136,13 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 | # | 状态 | 说明与验证边界 |
 |---|---|---|
-| G29 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」组内改为当前模式选项在上、横排 tab 栏在最底部。新增 `mode_tab_bar()` 用 `Ui::columns(3, ...)` 均分设置区可用宽度，`mode_tab()` 的最小宽度改为所在列可用宽度，三个页签在分组框内边距内横向铺满；选中蓝底白字、未选中描边加主题文字色的样式路径不变。渲染顺序不再影响切换逻辑：点击仍先经 `requested_mode()` 过滤当前页签，再走现有 `ModeSwitched` 状态机。`settings_tabs()`、工作区 / 计划 / 设置三个分组结构、扫描置灰和主题派色约定未改；没有新增文案。页签状态机测试继续通过。 |
+| G29 | 已实现并单元验证；「选项在上、页签在最底部」的布局已被 G30 按用户更正取代 | 第 17 轮曾把横排 tab 栏放到「设置」组最底部。`mode_tab_bar()` 的均分宽度、点击过滤和状态机路径保留；G30 只调整组内渲染顺序。 |
+
+## 第 18 轮用户验收 UI 调整（G30）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G30 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」组恢复标准标签页顺序：横排「归档 / 去重清理 / ProRAW」tab 头先渲染，下方是当前模式专属选项；组内页签和选项之间保留间距。设置区整体仍保持在工作区 / 计划之后、底部状态栏之上。`group_frame()` 描边从 1.0px 提升到 1.6px，边框色统一取当前主题 `widgets.active.bg_fill`：浅色主题是深蓝色深线，深色主题是亮蓝色亮线；新增 `theme::frame_stroke()`，三个分组共用同一条高对比描边。计划组和设置组之间增加横向 separator，并在 separator 前后保留间距。`theme::group_frame_border_is_theme_contrast` 断言浅 / 深色边框分别比分组底色更暗 / 更亮且线宽至少 1.5px；页签切换状态机测试继续通过。 |
 
 ## 第 8 轮 G15 处理状态
 
@@ -256,7 +262,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 17 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 18 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
