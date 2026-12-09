@@ -1464,12 +1464,6 @@ impl eframe::App for App {
 
                     ui.add_space(8.0);
                     group_frame(ui, strings::GUI_SETTINGS_GROUP, |ui| {
-                        for (mode, label) in settings_tabs() {
-                            if mode_tab(ui, self.mode == mode, label).clicked() {
-                                clicked_mode = Some(mode);
-                            }
-                        }
-
                         match self.mode {
                             Mode::Archive => {
                                 let forced = source_forces_copy(&self.source);
@@ -1481,6 +1475,11 @@ impl eframe::App for App {
                             Mode::DtPrep => {
                                 dt_prep_options(ui, &mut self.options);
                             }
+                        }
+
+                        ui.add_space(6.0);
+                        if let Some(mode) = mode_tab_bar(ui, self.mode) {
+                            clicked_mode = Some(mode);
                         }
                     });
                 });
@@ -1867,7 +1866,7 @@ fn group_frame<R>(
         })
 }
 
-fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
+fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str, width: f32) -> egui::Response {
     let visuals = ui.visuals();
     let (fill, stroke) = if selected {
         (visuals.selection.bg_fill, visuals.selection.stroke)
@@ -1886,9 +1885,22 @@ fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Res
         .fill(fill)
         .stroke(stroke)
         .corner_radius(egui::CornerRadius::same(9))
-        .min_size(egui::vec2(96.0, 32.0)),
+        .min_size(egui::vec2(width, 32.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn mode_tab_bar(ui: &mut egui::Ui, selected_mode: Mode) -> Option<Mode> {
+    let mut clicked_mode = None;
+    ui.columns(3, |columns| {
+        for ((mode, label), column) in settings_tabs().into_iter().zip(columns) {
+            let width = column.available_width();
+            if mode_tab(column, selected_mode == mode, label, width).clicked() {
+                clicked_mode = Some(mode);
+            }
+        }
+    });
+    clicked_mode
 }
 
 fn archive_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions, forced: bool) {
