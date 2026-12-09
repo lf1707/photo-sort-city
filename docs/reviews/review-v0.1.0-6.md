@@ -39,3 +39,13 @@
 | G23 全量文字色审计 | ✓ 主题函数化:app_title_text / secondary_text / field_label_text / tab_text / primary_button_text+fill,审计表见 handoff;顺带把浅色未选中页签从 3.9:1 的旧色统一到 9.9:1 |
 
 机械复核:90 个测试全过、探针 21 项、fmt/clippy 干净。浅色对比度问题至此第 4 次迭代后闭环;后续若再出现,优先怀疑新元素没走主题派色函数。
+
+## 追加:第 15 轮(空目录扫描卡死弹窗,用户验收发现)
+
+| 项 | 桌面复现验证 |
+|---|---|
+| G24 输入前置校验 | ✓ 空目录点扫描 → 「请先选择源目录/目标目录」,状态保持 Idle,不启动线程 |
+| G25 弹窗按状态化 | ✓ Executing「执行中…」不可关;Finished/Cancelled/执行失败可关(×/点外部);扫描失败不弹窗只报顶部消息 |
+| G26 扫描失败不弹执行窗 | ✓ 复现截图 35_empty_fixed.png:仅顶部提示,无弹窗 |
+
+根因(app.rs:1435-1441):进度窗口的显示条件把 Failed 也算进去且标题写死「执行中…」、无关闭绑定。修复引入 progress_window_visible/title/closable 谓词 + scan_failed 标记,状态机测试覆盖。
