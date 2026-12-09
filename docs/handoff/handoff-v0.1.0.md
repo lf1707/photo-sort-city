@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 12 轮 G21 集成修复完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 14 轮 G23 文字颜色全面审计完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 12 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 12 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 12 轮后复跑） |
-| `cargo test --offline` | PASS，87 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 14 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 14 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 14 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，90 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS；release 二进制本机约 11 MB |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed |
-| `git diff --check` | PASS（第 12 轮后复跑） |
+| `cargo build --release --offline` | PASS；release 二进制 11,721,952 bytes |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 14 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 14 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -36,7 +36,7 @@
 | 9 | 已实现 | 扫描、哈希 / 元数据 / 地理编码由 pipeline worker，执行、文件夹选择、测试连接、CSV 导出都在后台线程；UI 只非阻塞轮询。 |
 | 10 | 已实现 | 启动读取配置；目录、模式、选项在扫描/保存/退出时写入；`save_settings` 已接入。 |
 | 11 | 已实现；实际字体渲染待 Claude | macOS 候补包含 `/System/Library/AssetsV2/com_apple_MobileAsset_Font8/*/AssetData/PingFang.ttc`；找不到 CJK 字体显示明确提示；主题跟随系统。 |
-| 12 | 已实现 | 关于窗口显示 `APP_VERSION` / Cargo 版本、GitHub Sponsors 链接和 MIT。 |
+| 12 | 已实现；G22 后含 logo 头部，G23 后文字显式配色 | 关于窗口顶部显示 logo、大字加粗程序名和 `v` 版本；下方继续显示 `APP_VERSION` / Cargo 版本、GitHub Sponsors 链接和 MIT。 |
 
 GUI 状态机是纯枚举转换（空闲 / 扫描中 / 计划就绪 / 确认 / 执行中 / 完成 / 已取消 / 失败），有单元测试；CSV、筛选、分组、嵌套目标判断也有单元测试。本沙盒没有打开窗口，未做视觉 / 操作验收。
 
@@ -78,6 +78,41 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 ## 第 12 轮 G21 集成修复
 
 根因是 `App::new` 沿 `sponsor::SPONSORS` 加载纹理；该列表只有 GitHub Sponsors / PayPal 链接名，微信和支付宝码名从未进入 `load_sponsor_texture`，因此 About 里的「显示微信收款码」没有可用纹理。现在 `sponsor_texture_names()` 统一返回微信和支付宝两个码名，`load_sponsor_textures()` 统一执行初始化，`App::new` 和测试共用该路径。`sponsor_textures_initialize_for_payment_names` 断言初始化后的 map 恰好包含微信和支付宝两个键。`assets/sponsor/`、`scripts/review/`、`docs/reviews/` 和 `src/meta.rs` 未改。真实 About 点击和码图显示仍需 Claude 桌面验收。
+
+## 第 13 轮 G22 界面 logo
+
+赞助纹理启动加载改为共用 `load_texture_from_bytes()`；`load_sponsor_texture()` 只负责选择赞助码字节并生成带 `sponsor-` 前缀的纹理名，logo 用同一 helper 从 `include_bytes!` 内嵌的 `assets/icons/icon_128x128.png` 解码。顶栏最左侧渲染 28×32 logo，右侧依次是加粗 `strings::APP_NAME`、设置 / 关于按钮和状态；About 顶部渲染 64×64 logo，右侧竖排大字加粗程序名和 `v{version}`。logo 在 `App::new` 启动时加载一次，解码失败返回 `None` 并跳过显示，不 panic、不阻塞。`logo_texture_initializes_from_embedded_icon` 覆盖真实内嵌 PNG 解码，`invalid_texture_bytes_do_not_initialize` 覆盖解码失败容错。深浅主题共用同一深蓝底 logo，未做配色适配。
+
+注意：用户指令写的是 `icon_128x256.png`，但 `assets/icons/` 实际只有 `icon_16x16.png` / `32x32` / `128x128` / `256x256` / `512x512`，且本轮硬约束禁止改 assets。因此在保持 assets 不变的前提下使用 `icon_128x128.png`，顶栏仍按要求的 28×32 显示尺寸缩放；About 使用 64×64。真实显示尺寸、深浅两态清晰度和顶栏顺序需 Claude 桌面验收。
+
+## 第 14 轮 G23 文字颜色全面审计
+
+根因是 egui 0.38 的 `Visuals::strong_text_color()` 直接返回 `widgets.active.text_color()`；本项目把浅色 active 设成蓝底白字，因此没有显式配色的 `RichText::strong()` 会变成白字。主窗口顶栏和 About 头部的 `strings::APP_NAME` 都属于这个路径，浅色面板上自然不可见。现在两处都显式使用 `theme::app_title_text()`：浅色为 `rgb(15,23,42)`，深色继续取深色强文字（白）。About 版本号显式使用 `theme::secondary_text()`：浅色为浅色 noninteractive 文字 `rgb(30,41,59)`，深色为深色 noninteractive 文字 `rgb(140,140,140)`。
+
+本轮还排查了全部显式 `RichText` / 按钮 / 标签调用点。未选中页签不再区分一个对比度只有 3.9:1 的 hover 提亮色，浅色统一用 `field_label_text()` 的 `rgb(51,65,85)`；选中页签复用 `primary_button_text()` 的恒白，且选中填充固定蓝主色。警告 / 错误继续分别走 `status_warning()` / `status_error()`。测试 `light_mode_text_colors_are_explicitly_readable` 覆盖标题、次要文字、页签、字段 / 分组标题、主按钮文字和填充；新增 `status_text_colors_match_theme` 覆盖两种主题的警告 / 错误值。
+
+### G23 文字颜色调用点审计表
+
+行号为本轮修复后的 `src/gui/app.rs` 当前位置。表中“默认 egui”指颜色仍来自本项目安装的 `dark_visuals()` / `light_visuals()`，没有在调用点另写颜色；这是允许的主题派生路径。
+
+| 元素 / 调用点 | 颜色来源 | 浅色值 | 深色值 | 可读性结论 |
+|---|---|---|---|---|
+| 主窗口顶栏程序名（`app.rs:1136-1140`） | `theme::app_title_text()` | `rgb(15,23,42)` | `strong_text_color()` = `rgb(255,255,255)` | 可读；面板对比约 17.1:1 / 17.9:1 |
+| About 程序名大字（`app.rs:1527-1532`） | `theme::app_title_text()` | `rgb(15,23,42)` | `strong_text_color()` = `rgb(255,255,255)` | 可读；同上 |
+| About 版本号（`app.rs:1533-1537`） | `theme::secondary_text()` | `rgb(30,41,59)` | `rgb(140,140,140)` | 可读；面板对比约 14.0:1 / 5.3:1 |
+| 顶栏 / 底栏 / 中央面板普通状态、摘要、明细、日志标签（`app.rs:1151`、`1183-1213`、`1333-1410`、`1450-1463`、`1488`、`1540-1545`、`1590`、`1652`、`1665`、`1722-1724`、`1842`） | 默认 egui noninteractive | `rgb(30,41,59)` | `rgb(140,140,140)` | 可读；两个方向对比均 ≥5.3:1 |
+| 找不到 CJK 字体提示（`app.rs:1155-1158`） | `theme::status_error()` | `rgb(185,28,28)` | `rgb(248,113,113)` | 可读；面板对比约 6.2:1 / 6.5:1 |
+| 嵌套目标警告、强制复制警告（`app.rs:1493-1496`、`1807-1810`） | `theme::status_warning()` | `rgb(180,83,9)` | `rgb(255,255,0)` | 可读；面板对比约 4.8:1 / 16.7:1 |
+| 主按钮：扫描 / 执行 / 取消（`app.rs:1740-1745`） | `theme::primary_button_text()` + `primary_button_fill()` | 恒白 on `rgb(37,99,235)` | 恒白 on `rgb(37,99,235)` | 可读；白/蓝对比约 5.2:1；这是恒白文字的唯一语义入口 |
+| 选中模式页签（`app.rs:1787-1790`） | `theme::tab_text(selected=true)` → `primary_button_text()` | 恒白 | 恒白 | 可读；选中填充蓝主色，对比约 5.2:1 |
+| 未选中 / hover 模式页签（`app.rs:1787-1790`） | `theme::tab_text(selected=false)` → `field_label_text()` | `rgb(51,65,85)` | `strong_text_color()` = `rgb(255,255,255)` | 可读；浅色淡底对比约 9.9:1；不再使用 3.9:1 的浅灰 hover 色 |
+| 字段标题：源 / 目标 / 目录（`app.rs:1710-1713`） | `theme::field_label_text()` | `rgb(51,65,85)` | `strong_text_color()` = `rgb(255,255,255)` | 可读；约 9.9:1 / 17.9:1 |
+| 分组标题：工作区、各模式选项、计划（`app.rs:1765-1768`） | `theme::group_heading_text()` → `field_label_text()` | `rgb(51,65,85)` | `strong_text_color()` = `rgb(255,255,255)` | 可读；约 9.9:1 / 17.9:1 |
+| 次级按钮：设置 / 关于 / CSV / 打开 / 确认 / 赞助链接 / 测试连接 / 保存 / 关闭 / 选择（`app.rs:1141`、`1146`、`1384`、`1467`、`1470`、`1499`、`1502`、`1547`、`1644`、`1670`、`1675`、`1720`） | 默认 egui widget styles | inactive `rgb(30,41,59)`；hover 黑；active 恒白 on 蓝 | inactive `rgb(215,215,215)`；hover `rgb(245,245,245)`；active 恒白 on 蓝 | 可读；active 语义与主按钮一致 |
+| 赞助码入口图像按钮（`app.rs:1899-1901`） | 默认 egui button text + image | inactive `rgb(30,41,59)`；hover 黑；active 恒白 on 蓝 | inactive `rgb(215,215,215)`；hover `rgb(245,245,245)`；active 恒白 on 蓝 | 可读；无独立文字配色 |
+| checkbox / radio-like selectable、combo、DragValue、TextEdit 内文字（`app.rs:1362-1382`、`1611-1641`、`1817-1870`、`1924-1935`） | 默认 egui widget styles | noninteractive / inactive 深 slate，选中为白 on 蓝 | noninteractive `rgb(140,140,140)`；inactive `rgb(215,215,215)`；选中白 on 蓝 | 可读；全部继承同一套 visuals |
+
+审计中没有发现其它未经主题派生的浅色不可读文字调用点。也没有发现写死的浅灰文字。`Color32::WHITE` 只保留在主题常量 `primary_button_text()` 和安装 visuals 的 active / selection stroke 中；文字调用点统一从主题函数取值。`scripts/review/`、`docs/reviews/`、`src/meta.rs` 和 `assets/` 未改。
 
 ## 第 8 轮 G15 处理状态
 
@@ -184,15 +219,17 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
+- G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和选中页签白字。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
-- `image` 依赖仍用于内存解码内嵌赞助码 PNG 和嵌入窗口 icon；赞助码体积约 750KB，本机 release 二进制约 11 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。
+- `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
 - Unix 只读目录判定依赖 mode 位；Windows 常规目录不能靠同一语义识别，当前会按可写处理并保留源文件路径的移动方案。Windows 用户对只读源需要显式 `--copy`；只读挂载 / ACL 的表达仍需后续观察。
 - 上一轮 QuickTime / MakerNote 解析风险未变；因 `meta.rs` 未改，Claude 可继续信任第 2 轮真实库结果，但如需最终发布可复跑。
 
 ## 回滚点
 
-- 第 3 至 9 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 14 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
