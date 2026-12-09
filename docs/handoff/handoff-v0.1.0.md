@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 11 轮内嵌赞助码已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 12 轮 G21 集成修复完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 11 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 11 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 11 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，86 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 12 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 12 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 12 轮后复跑） |
+| `cargo test --offline` | PASS，87 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS；release 二进制本机约 11 MB |
 | `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed |
-| `git diff --check` | PASS |
+| `git diff --check` | PASS（第 12 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -63,7 +63,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 | # | 状态 | 修改点与验证边界 |
 |---|---|---|
 | G9 | 已实现；PNG 生成与缩图验证 | 新增 `assets/generate_icon.py`，用纯 Python 像素数学生成 1024×1024 RGBA PNG：深蓝渐变圆角方形、白色照片圆角框、浅蓝天空、黄色太阳和深蓝城市天际线；`assets/generate_icons.sh` 生成 `assets/icons/icon_16x16.png`、32、128、256、512。已用 `file` 确认尺寸，并查看 1024/16 两级图。GUI 启动时嵌入 256px viewport icon。macOS `.app` 仍由 `scripts/release_package.sh` 的 `make_icns` 从 PNG 生成；本沙盒直接执行打包脚本时 `iconutil` 对多组标准文件持续返回 `Invalid Iconset`（包含现有 RGB 占位图也会失败，已超过三次尝试），因此新增 PNG → `.app` 的 icns 结果必须由 Claude 在桌面/CI 复验。 |
-| G10 | 第 7 轮实现；第 11 轮机制已替换，真实码图显示需 Claude 桌面验收 | 赞助渠道保留在 `src/sponsor.rs`，GitHub Sponsors 后新增 PayPal；第 11 轮删除配置目录 `sponsors/` 机制，改为 `include_bytes!` 内嵌两张真实码图。详见下方第 11 轮状态。 |
+| G10 | 第 7 轮实现；第 11 轮机制替换、第 12 轮启动加载修复，真实码图显示需 Claude 桌面验收 | 赞助渠道保留在 `src/sponsor.rs`，GitHub Sponsors 后新增 PayPal；第 11 轮删除配置目录 `sponsors/` 机制，改为 `include_bytes!` 内嵌两张真实码图。详见下方第 11、12 轮状态。 |
 | G11 | 已实现；真实视觉验收待 Claude | 归档 / 去重清理 / ProRAW 预处理改为自绘 tab 头，选中态使用主题 selection 填充和描边；内容包在深色带标题圆角 Frame，计划区单独分组。切换仍先改 `Mode` 再调用 `switch_mode`，继续由第 4 轮 `ModeSwitched` 状态机拒绝扫描/执行中的切换并回滚，同时清空计划、确认、进度和消息。 |
 | G12 | 已实现；真实布局验收待 Claude | 归档选项改为两列：复制/城市反推+小时数、mtime/离线、sidecar/归档后 ProRAW；第四行占满宽度显示 ProRAW 去向和 Converter 路径。城市反推小时数用 `DragValue`，只在城市反推开启时可编辑。ProRAW 页签的去向和 Converter 路径也用两列。去重页没有本页专属选项，显示就绪说明。 |
 | G13 | 已实现；真实布局验收待 Claude | CentralPanel 顺序为顶栏 → 「扫描并生成计划」按钮区 → tab 头 → 分组框内目录、选项和计划区 → 底部右对齐执行/取消。按钮忙态仍由状态机控制。 |
@@ -74,6 +74,10 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 ## 第 11 轮内嵌赞助码状态
 
 按用户裁决，第 7 轮「配置目录 `sponsors/`」机制整体移除。`src/gui/app.rs` 用 `include_bytes!` 编译期内嵌 `assets/sponsor/wechat.png` / `assets/sponsor/alipay.png`，启动时从内存解码成 texture；`sponsor_qr_images_are_embedded_pngs` 覆盖 PNG magic 和两张图映射。About 赞助区保留 GitHub Sponsors / PayPal 链接按钮，新增「显示微信收款码」「显示支付宝收款码」缩略按钮；放大弹层的标注为「微信支付」/「支付宝」，中文标注和入口文案都在 `src/strings.rs`。点击入口弹出独立 egui 窗口并按源图长宽比缩放，最大显示 420×520，`sponsor_zoom_size_stays_inside_max_view` 覆盖竖图 / 横图 / 异常分辨率；点击整图或窗口 × 关闭。README 改为说明程序内 About 扫码赞助和在线链接，不再写配置目录机制。配置目录路径函数、缺失提示函数和对应测试已删除。真实点击、弹层布局和跨平台二进制体积仍需 Claude 验收。
+
+## 第 12 轮 G21 集成修复
+
+根因是 `App::new` 沿 `sponsor::SPONSORS` 加载纹理；该列表只有 GitHub Sponsors / PayPal 链接名，微信和支付宝码名从未进入 `load_sponsor_texture`，因此 About 里的「显示微信收款码」没有可用纹理。现在 `sponsor_texture_names()` 统一返回微信和支付宝两个码名，`load_sponsor_textures()` 统一执行初始化，`App::new` 和测试共用该路径。`sponsor_textures_initialize_for_payment_names` 断言初始化后的 map 恰好包含微信和支付宝两个键。`assets/sponsor/`、`scripts/review/`、`docs/reviews/` 和 `src/meta.rs` 未改。真实 About 点击和码图显示仍需 Claude 桌面验收。
 
 ## 第 8 轮 G15 处理状态
 

@@ -584,6 +584,17 @@ fn load_sponsor_texture(
     ))
 }
 
+fn sponsor_texture_names() -> &'static [&'static str] {
+    &[strings::GUI_SPONSOR_WECHAT, strings::GUI_SPONSOR_ALIPAY]
+}
+
+fn load_sponsor_textures(context: &egui::Context) -> BTreeMap<&'static str, egui::TextureHandle> {
+    sponsor_texture_names()
+        .iter()
+        .filter_map(|&name| load_sponsor_texture(context, name).map(|texture| (name, texture)))
+        .collect()
+}
+
 pub struct App {
     mode: Mode,
     ui_state: GuiStateMachine,
@@ -623,12 +634,7 @@ impl App {
         let mut settings = loaded.settings;
         config::apply_shell_keys(&mut settings);
         let mode = settings.last_mode.into();
-        let mut sponsor_textures = BTreeMap::new();
-        for &(name, _) in sponsor::SPONSORS {
-            if let Some(texture) = load_sponsor_texture(&context.egui_ctx, name) {
-                sponsor_textures.insert(name, texture);
-            }
-        }
+        let sponsor_textures = load_sponsor_textures(&context.egui_ctx);
         Self {
             source: settings.last_source.display().to_string(),
             target: settings.last_target.display().to_string(),
@@ -1948,6 +1954,16 @@ mod tests {
             assert!(decoded.width() > 0 && decoded.height() > 0);
             assert!(file_name.ends_with(".png"));
         }
+    }
+
+    #[test]
+    fn sponsor_textures_initialize_for_payment_names() {
+        let context = egui::Context::default();
+        let textures = load_sponsor_textures(&context);
+
+        assert_eq!(textures.len(), sponsor_texture_names().len());
+        assert!(textures.contains_key(strings::GUI_SPONSOR_WECHAT));
+        assert!(textures.contains_key(strings::GUI_SPONSOR_ALIPAY));
     }
 
     #[test]
