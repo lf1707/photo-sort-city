@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 18 轮 G30 设置页签回到上部并加强分组线框完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 19 轮 G31 设置页签与选项连成经典标签页控件完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 18 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 18 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 18 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，95 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 19 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 19 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 19 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，96 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 18 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 18 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 19 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 19 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -144,6 +144,12 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 |---|---|---|
 | G30 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」组恢复标准标签页顺序：横排「归档 / 去重清理 / ProRAW」tab 头先渲染，下方是当前模式专属选项；组内页签和选项之间保留间距。设置区整体仍保持在工作区 / 计划之后、底部状态栏之上。`group_frame()` 描边从 1.0px 提升到 1.6px，边框色统一取当前主题 `widgets.active.bg_fill`：浅色主题是深蓝色深线，深色主题是亮蓝色亮线；新增 `theme::frame_stroke()`，三个分组共用同一条高对比描边。计划组和设置组之间增加横向 separator，并在 separator 前后保留间距。`theme::group_frame_border_is_theme_contrast` 断言浅 / 深色边框分别比分组底色更暗 / 更亮且线宽至少 1.5px；页签切换状态机测试继续通过。 |
 
+## 第 19 轮用户验收 UI 调整（G31）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G31 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」标题移到标签页控件上方；tab 头和当前模式选项改由 `settings_tabbed_frame()` 渲染成同一个经典 tab 控件。外层 frame 用 `theme::frame_stroke()` 画连续一圈边框，tab 头内部水平 / 垂直间距和 tab 头到选项区间距清零；选中 tab 底色与选项区同为 `window_fill`（浅色白色卡片、深色卡片色），选中 tab 自身描边为空，因此底边与内容顶边连成一体。未选中 tab 保留 `theme::frame_stroke()` 下边界线（左右是普通页签分隔线），选项内容仍按模式切换。状态机、重复点击过滤、工作区 / 计划框和切换清空逻辑未改。新增 `selected_settings_tab_matches_tabbed_content_fill_and_has_no_bottom_edge` 覆盖两种主题的选中 / 未选中底色和描边；`theme::tab_text()` 的选中态从白色主按钮文字改为主题标题文字，避免白字落在浅色卡片上。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -251,9 +257,10 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
+- G31 的整圈 tab 外框、页签分隔线、选中 tab 与内容顶部的无缝衔接，以及浅 / 深色下卡片色和边框对比度需 Claude 桌面截图复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
-- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和选中页签白字。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和 G31 后选中页签的主题文字。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
@@ -262,7 +269,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 18 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 19 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
