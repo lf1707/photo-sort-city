@@ -215,11 +215,13 @@ pub const GUI_SPONSOR_GITHUB: &str = "GitHub Sponsors";
 pub const GUI_SPONSOR_PAYPAL: &str = "PayPal";
 pub const GUI_SPONSOR_WECHAT: &str = "微信收款码";
 pub const GUI_SPONSOR_ALIPAY: &str = "支付宝收款码";
+pub const GUI_SPONSOR_WECHAT_LABEL: &str = "微信支付";
+pub const GUI_SPONSOR_ALIPAY_LABEL: &str = "支付宝";
+pub const GUI_SPONSOR_SHOW_WECHAT: &str = "显示微信收款码";
+pub const GUI_SPONSOR_SHOW_ALIPAY: &str = "显示支付宝收款码";
 pub const GUI_SPONSOR_INTRO: &str = "如果这个工具帮你节省了整理照片的时间，欢迎赞助开发。";
 pub const GUI_SPONSOR_QR_HINT: &str = "点击收款码可放大";
-pub const GUI_SPONSOR_QR_MISSING_PREFIX: &str = "未找到收款码。请把微信和支付宝码图放到";
-pub const GUI_SPONSOR_QR_MISSING_SUFFIX: &str =
-    "，文件名为 wechat.png / alipay.png 后重新打开应用。";
+pub const GUI_SPONSOR_QR_ZOOM_HINT: &str = "点击图片关闭";
 pub const GUI_GEO_AMAP: &str = "高德";
 pub const GUI_GEO_TIANDITU: &str = "天地图";
 pub const GUI_GEO_NOMINATIM: &str = "Nominatim";
@@ -277,11 +279,4 @@ pub fn gui_config_saved(path: &std::path::Path) -> String {
 
 pub fn gui_about(version: &str) -> String {
     format!("{} v{version}", APP_NAME)
-}
-
-pub fn gui_sponsor_qr_missing(directory: &std::path::Path) -> String {
-    format!(
-        "{GUI_SPONSOR_QR_MISSING_PREFIX} {}\n{GUI_SPONSOR_QR_MISSING_SUFFIX}",
-        directory.display()
-    )
 }

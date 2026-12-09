@@ -553,24 +553,24 @@ fn run_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     )
 }
 
-fn sponsors_dir() -> Option<PathBuf> {
-    config::project_dirs().map(|dirs| dirs.config_dir().join("sponsors"))
-}
-
-fn sponsor_image_path(name: &str) -> Option<PathBuf> {
-    let file_name = match name {
-        strings::GUI_SPONSOR_WECHAT => "wechat.png",
-        strings::GUI_SPONSOR_ALIPAY => "alipay.png",
-        _ => return None,
-    };
-    sponsors_dir().map(|directory| directory.join(file_name))
+fn sponsor_image(name: &'static str) -> Option<&'static [u8]> {
+    match name {
+        strings::GUI_SPONSOR_WECHAT => {
+            Some(include_bytes!("../../assets/sponsor/wechat.png").as_slice())
+        }
+        strings::GUI_SPONSOR_ALIPAY => {
+            Some(include_bytes!("../../assets/sponsor/alipay.png").as_slice())
+        }
+        _ => None,
+    }
 }
 
 fn load_sponsor_texture(
     context: &egui::Context,
     name: &'static str,
 ) -> Option<egui::TextureHandle> {
-    let image = image::open(sponsor_image_path(name)?).ok()?;
+    let bytes = sponsor_image(name)?;
+    let image = image::load_from_memory(bytes).ok()?;
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     let pixels = rgba
@@ -1487,9 +1487,6 @@ impl eframe::App for App {
                             let _ = open::that(link);
                         }
                     }
-                    let directory = sponsors_dir()
-                        .unwrap_or_else(|| std::env::temp_dir().join("Photo Sort City/sponsors"));
-                    ui.label(strings::gui_sponsor_qr_missing(&directory));
                     ui.columns(2, |columns| {
                         show_sponsor_qr(
                             &mut columns[0],
@@ -1508,17 +1505,28 @@ impl eframe::App for App {
         }
         if let Some(name) = self.sponsor_zoom {
             if let Some(texture) = self.sponsor_textures.get(name) {
+                let label = sponsor_qr_label(name).unwrap_or(name);
                 let mut open = true;
-                egui::Window::new(name)
+                egui::Window::new(label)
                     .open(&mut open)
+                    .default_height(580.0)
+                    .max_height(580.0)
                     .show(ui.ctx(), |ui| {
-                        ui.add(
-                            egui::Image::from_texture(egui::load::SizedTexture::new(
-                                texture.id(),
-                                egui::vec2(420.0, 420.0),
-                            ))
-                            .max_size(egui::vec2(420.0, 420.0)),
-                        );
+                        let size = sponsor_zoom_size(texture.resolution_vec2());
+                        let response = ui
+                            .add(
+                                egui::Image::from_texture(egui::load::SizedTexture::new(
+                                    texture.id(),
+                                    size,
+                                ))
+                                .max_size(size)
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(strings::GUI_SPONSOR_QR_ZOOM_HINT);
+                        if response.clicked() {
+                            self.sponsor_zoom = None;
+                        }
+                        ui.label(label);
                     });
                 if !open {
                     self.sponsor_zoom = None;
@@ -1821,20 +1829,38 @@ fn show_sponsor_qr(
     let Some(texture) = textures.get(name) else {
         return;
     };
+    let label = match name {
+        strings::GUI_SPONSOR_WECHAT => strings::GUI_SPONSOR_SHOW_WECHAT,
+        strings::GUI_SPONSOR_ALIPAY => strings::GUI_SPONSOR_SHOW_ALIPAY,
+        _ => return,
+    };
+    let thumbnail = egui::Image::from_texture(egui::load::SizedTexture::new(
+        texture.id(),
+        egui::vec2(18.0, 18.0),
+    ))
+    .max_size(egui::vec2(18.0, 18.0));
     let response = ui
-        .add(
-            egui::Image::from_texture(egui::load::SizedTexture::new(
-                texture.id(),
-                egui::vec2(180.0, 180.0),
-            ))
-            .max_size(egui::vec2(180.0, 180.0))
-            .sense(egui::Sense::click()),
-        )
+        .add(egui::Button::image_and_text(thumbnail, label))
         .on_hover_text(strings::GUI_SPONSOR_QR_HINT);
     if response.clicked() {
         *zoom = Some(name);
     }
-    ui.label(name);
+}
+
+fn sponsor_zoom_size(source: egui::Vec2) -> egui::Vec2 {
+    let max_size = egui::vec2(420.0, 520.0);
+    if source.x <= 0.0 || source.y <= 0.0 {
+        return max_size;
+    }
+    source * (max_size.x / source.x).min(max_size.y / source.y)
+}
+
+fn sponsor_qr_label(name: &'static str) -> Option<&'static str> {
+    match name {
+        strings::GUI_SPONSOR_WECHAT => Some(strings::GUI_SPONSOR_WECHAT_LABEL),
+        strings::GUI_SPONSOR_ALIPAY => Some(strings::GUI_SPONSOR_ALIPAY_LABEL),
+        _ => None,
+    }
 }
 
 fn override_selector(ui: &mut egui::Ui, value: &mut config::ProxyOverride) {
@@ -1907,27 +1933,49 @@ mod tests {
     }
 
     #[test]
-    fn sponsor_qr_paths_are_local_config_files() {
+    fn sponsor_qr_images_are_embedded_pngs() {
         for (name, file_name) in [
             (strings::GUI_SPONSOR_WECHAT, "wechat.png"),
             (strings::GUI_SPONSOR_ALIPAY, "alipay.png"),
         ] {
-            let path = sponsor_image_path(name).expect("sponsor path should be available");
+            let bytes = sponsor_image(name).expect("sponsor image should be embedded");
+            assert!(bytes.len() > 8);
             assert_eq!(
-                path.file_name().and_then(|value| value.to_str()),
-                Some(file_name)
+                &bytes[..8],
+                &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
             );
-            assert!(path.ends_with(Path::new("sponsors").join(file_name)));
+            let decoded = image::load_from_memory(bytes).expect("embedded PNG should decode");
+            assert!(decoded.width() > 0 && decoded.height() > 0);
+            assert!(file_name.ends_with(".png"));
         }
     }
 
     #[test]
-    fn sponsor_missing_message_contains_directory_and_expected_files() {
-        let directory = PathBuf::from("/tmp/photo-sort-city/sponsors");
-        let message = strings::gui_sponsor_qr_missing(&directory);
-        assert!(message.contains("/tmp/photo-sort-city/sponsors"));
-        assert!(message.contains("wechat.png"));
-        assert!(message.contains("alipay.png"));
+    fn sponsor_zoom_size_stays_inside_max_view() {
+        let portrait = sponsor_zoom_size(egui::vec2(1279.0, 1918.0));
+        assert!(portrait.y == 520.0);
+        assert!((portrait.x - 347.0).abs() < 0.5);
+
+        let landscape = sponsor_zoom_size(egui::vec2(1918.0, 1279.0));
+        assert!(landscape.x == 420.0);
+        assert!((landscape.y - 280.0).abs() < 0.5);
+
+        assert_eq!(
+            sponsor_zoom_size(egui::vec2(0.0, 0.0)),
+            egui::vec2(420.0, 520.0)
+        );
+    }
+
+    #[test]
+    fn sponsor_qr_labels_use_payment_names() {
+        assert_eq!(
+            sponsor_qr_label(strings::GUI_SPONSOR_WECHAT),
+            Some(strings::GUI_SPONSOR_WECHAT_LABEL)
+        );
+        assert_eq!(
+            sponsor_qr_label(strings::GUI_SPONSOR_ALIPAY),
+            Some(strings::GUI_SPONSOR_ALIPAY_LABEL)
+        );
     }
 
     #[test]
