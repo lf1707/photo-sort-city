@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
-日期：2026-12-08
-状态：**第 10 轮 G20 已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+日期：2026-12-09
+状态：**第 11 轮内嵌赞助码已实现，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,12 +10,12 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（G20 后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（G20 后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（G20 后复跑） |
-| `cargo test --offline --all-features` | PASS，85 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 11 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 11 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 11 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，86 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS |
+| `cargo build --release --offline` | PASS；release 二进制本机约 11 MB |
 | `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS，21 passed / 0 failed |
 | `git diff --check` | PASS |
 
@@ -63,13 +63,17 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 | # | 状态 | 修改点与验证边界 |
 |---|---|---|
 | G9 | 已实现；PNG 生成与缩图验证 | 新增 `assets/generate_icon.py`，用纯 Python 像素数学生成 1024×1024 RGBA PNG：深蓝渐变圆角方形、白色照片圆角框、浅蓝天空、黄色太阳和深蓝城市天际线；`assets/generate_icons.sh` 生成 `assets/icons/icon_16x16.png`、32、128、256、512。已用 `file` 确认尺寸，并查看 1024/16 两级图。GUI 启动时嵌入 256px viewport icon。macOS `.app` 仍由 `scripts/release_package.sh` 的 `make_icns` 从 PNG 生成；本沙盒直接执行打包脚本时 `iconutil` 对多组标准文件持续返回 `Invalid Iconset`（包含现有 RGB 占位图也会失败，已超过三次尝试），因此新增 PNG → `.app` 的 icns 结果必须由 Claude 在桌面/CI 复验。 |
-| G10 | 已实现；真实码图显示需 Claude 桌面验收 | 顶栏移除「赞助」。赞助渠道保留在 `src/sponsor.rs`，标签和所有新增中文文案在 `src/strings.rs`；GitHub Sponsors 后新增 PayPal。About 从配置目录 `sponsors/` 读取 `wechat.png` / `alipay.png`，只在存在时加载缩略图；点击后打开放大窗口，缺失时显示完整目录说明。README 写明机制、文件名和三平台路径。码图和 PayPal 收款凭据不入库。 |
+| G10 | 第 7 轮实现；第 11 轮机制已替换，真实码图显示需 Claude 桌面验收 | 赞助渠道保留在 `src/sponsor.rs`，GitHub Sponsors 后新增 PayPal；第 11 轮删除配置目录 `sponsors/` 机制，改为 `include_bytes!` 内嵌两张真实码图。详见下方第 11 轮状态。 |
 | G11 | 已实现；真实视觉验收待 Claude | 归档 / 去重清理 / ProRAW 预处理改为自绘 tab 头，选中态使用主题 selection 填充和描边；内容包在深色带标题圆角 Frame，计划区单独分组。切换仍先改 `Mode` 再调用 `switch_mode`，继续由第 4 轮 `ModeSwitched` 状态机拒绝扫描/执行中的切换并回滚，同时清空计划、确认、进度和消息。 |
 | G12 | 已实现；真实布局验收待 Claude | 归档选项改为两列：复制/城市反推+小时数、mtime/离线、sidecar/归档后 ProRAW；第四行占满宽度显示 ProRAW 去向和 Converter 路径。城市反推小时数用 `DragValue`，只在城市反推开启时可编辑。ProRAW 页签的去向和 Converter 路径也用两列。去重页没有本页专属选项，显示就绪说明。 |
 | G13 | 已实现；真实布局验收待 Claude | CentralPanel 顺序为顶栏 → 「扫描并生成计划」按钮区 → tab 头 → 分组框内目录、选项和计划区 → 底部右对齐执行/取消。按钮忙态仍由状态机控制。 |
-| G14 | 已实现；真实对话框布局和图片缩放需 Claude | About 保留版本号，依次显示程序简介、四项功能、开发者 lumfrank / lf1707 和开发缘起、MIT，以及 G10 赞助区（链接+本地码图逻辑）。 |
+| G14 | 已实现；真实对话框布局和图片缩放需 Claude | About 保留版本号，依次显示程序简介、四项功能、开发者 lumfrank / lf1707 和开发缘起、MIT，以及 G10 赞助区（链接+内嵌码图入口）。 |
 
-主题改为固定深色底和蓝色 selection；新增 GUI-only `image` 依赖（默认仅开 PNG）用于读取用户本机赞助码图和嵌入窗口 icon。新增赞助路径/缺失文案单元测试；模式切换状态机测试继续覆盖运行中拒绝切换。`scripts/review/`、`docs/reviews/` 和 `src/meta.rs` 未改。
+主题改为固定深色底和蓝色 selection；GUI-only `image` 依赖用于读取赞助码图和嵌入窗口 icon。第 11 轮后码图不再读用户配置目录。模式切换状态机测试继续覆盖运行中拒绝切换。`scripts/review/`、`docs/reviews/` 和 `src/meta.rs` 未改。
+
+## 第 11 轮内嵌赞助码状态
+
+按用户裁决，第 7 轮「配置目录 `sponsors/`」机制整体移除。`src/gui/app.rs` 用 `include_bytes!` 编译期内嵌 `assets/sponsor/wechat.png` / `assets/sponsor/alipay.png`，启动时从内存解码成 texture；`sponsor_qr_images_are_embedded_pngs` 覆盖 PNG magic 和两张图映射。About 赞助区保留 GitHub Sponsors / PayPal 链接按钮，新增「显示微信收款码」「显示支付宝收款码」缩略按钮；放大弹层的标注为「微信支付」/「支付宝」，中文标注和入口文案都在 `src/strings.rs`。点击入口弹出独立 egui 窗口并按源图长宽比缩放，最大显示 420×520，`sponsor_zoom_size_stays_inside_max_view` 覆盖竖图 / 横图 / 异常分辨率；点击整图或窗口 × 关闭。README 改为说明程序内 About 扫码赞助和在线链接，不再写配置目录机制。配置目录路径函数、缺失提示函数和对应测试已删除。真实点击、弹层布局和跨平台二进制体积仍需 Claude 验收。
 
 ## 第 8 轮 G15 处理状态
 
@@ -175,9 +179,9 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 ## 风险
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
-- G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、赞助码图缺失/存在两种状态，以及 16px 图标可辨识度。
+- G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
-- 新的 `image` 依赖只读取用户配置目录中的 PNG；解析失败会回到缺失文案，不把错误内容上传或写入日志。若用户放入非二维码图片，程序仍会按图片显示。
+- `image` 依赖仍用于内存解码内嵌赞助码 PNG 和嵌入窗口 icon；赞助码体积约 750KB，本机 release 二进制约 11 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
 - Unix 只读目录判定依赖 mode 位；Windows 常规目录不能靠同一语义识别，当前会按可写处理并保留源文件路径的移动方案。Windows 用户对只读源需要显式 `--copy`；只读挂载 / ACL 的表达仍需后续观察。
 - 上一轮 QuickTime / MakerNote 解析风险未变；因 `meta.rs` 未改，Claude 可继续信任第 2 轮真实库结果，但如需最终发布可复跑。
