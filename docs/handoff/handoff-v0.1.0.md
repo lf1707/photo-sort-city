@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 16 轮 G27–G28 扫描按钮置灰与布局重排完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 17 轮 G29 设置页签底部横排完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 16 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 16 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 16 轮后复跑） |
+| `cargo fmt --all -- --check` | PASS（第 17 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 17 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 17 轮后复跑） |
 | `cargo test --offline --all-features` | PASS，94 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
 | `cargo build --release --offline` | PASS |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 16 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 16 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 17 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 17 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -132,6 +132,12 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 第 16 轮可见分组标题、页签和普通文字继续使用 G23 后的主题派色路径：设置组标题走 `theme::group_heading_text()`，选中 / 未选中页签走 `theme::tab_text()`，普通说明和选项文字使用本项目安装的 theme visuals；没有新增写死颜色。
 
+## 第 17 轮用户验收 UI 调整（G29）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G29 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」组内改为当前模式选项在上、横排 tab 栏在最底部。新增 `mode_tab_bar()` 用 `Ui::columns(3, ...)` 均分设置区可用宽度，`mode_tab()` 的最小宽度改为所在列可用宽度，三个页签在分组框内边距内横向铺满；选中蓝底白字、未选中描边加主题文字色的样式路径不变。渲染顺序不再影响切换逻辑：点击仍先经 `requested_mode()` 过滤当前页签，再走现有 `ModeSwitched` 状态机。`settings_tabs()`、工作区 / 计划 / 设置三个分组结构、扫描置灰和主题派色约定未改；没有新增文案。页签状态机测试继续通过。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -238,6 +244,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
+- G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
 - G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和选中页签白字。
@@ -249,7 +256,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 16 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 17 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
