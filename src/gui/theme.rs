@@ -43,7 +43,7 @@ pub fn primary_button_text() -> eframe::egui::Color32 {
 
 pub fn tab_text(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Color32 {
     if selected {
-        primary_button_text()
+        app_title_text(visuals)
     } else {
         field_label_text(visuals)
     }
@@ -179,7 +179,7 @@ mod tests {
             tab_text(&light, false),
             eframe::egui::Color32::from_rgb(51, 65, 85)
         );
-        assert_eq!(tab_text(&light, true), primary_button_text());
+        assert_eq!(tab_text(&light, true), app_title_text(&light));
         assert_eq!(
             group_heading_text(&light),
             eframe::egui::Color32::from_rgb(51, 65, 85)
@@ -203,7 +203,7 @@ mod tests {
         );
 
         assert_eq!(tab_text(&dark, false), dark.strong_text_color());
-        assert_eq!(tab_text(&dark, true), primary_button_text());
+        assert_eq!(tab_text(&dark, true), app_title_text(&dark));
         assert_eq!(group_heading_text(&dark), dark.strong_text_color());
         assert_eq!(field_label_text(&dark), dark.strong_text_color());
         assert_eq!(app_title_text(&dark), dark.strong_text_color());

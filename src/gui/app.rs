@@ -1465,12 +1465,14 @@ impl eframe::App for App {
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    group_frame(ui, strings::GUI_SETTINGS_GROUP, |ui| {
-                        if let Some(mode) = mode_tab_bar(ui, self.mode) {
-                            clicked_mode = Some(mode);
-                        }
-                        ui.add_space(6.0);
-                        match self.mode {
+                    ui.label(
+                        egui::RichText::new(strings::GUI_SETTINGS_GROUP)
+                            .strong()
+                            .color(theme::group_heading_text(ui.visuals())),
+                    );
+                    ui.add_space(4.0);
+                    let (tab_clicked, _) =
+                        settings_tabbed_frame(ui, self.mode, |ui| match self.mode {
                             Mode::Archive => {
                                 let forced = source_forces_copy(&self.source);
                                 archive_options(ui, &mut self.options, forced);
@@ -1481,8 +1483,10 @@ impl eframe::App for App {
                             Mode::DtPrep => {
                                 dt_prep_options(ui, &mut self.options);
                             }
-                        }
-                    });
+                        });
+                    if let Some(mode) = tab_clicked {
+                        clicked_mode = Some(mode);
+                    }
                 });
             let previous_mode = self.mode;
             if let Some(mode) = requested_mode(clicked_mode, previous_mode) {
@@ -1867,16 +1871,50 @@ fn group_frame<R>(
         })
 }
 
-fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str, width: f32) -> egui::Response {
-    let visuals = ui.visuals();
-    let (fill, stroke) = if selected {
-        (visuals.selection.bg_fill, visuals.selection.stroke)
+fn settings_tab_fill(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Color32 {
+    if selected {
+        visuals.window_fill
     } else {
-        (
-            visuals.faint_bg_color,
-            egui::Stroke::new(1.0, theme::frame_border(visuals)),
-        )
-    };
+        visuals.faint_bg_color
+    }
+}
+
+fn settings_tab_stroke(visuals: &eframe::egui::Visuals, selected: bool) -> egui::Stroke {
+    if selected {
+        egui::Stroke::NONE
+    } else {
+        theme::frame_stroke(visuals)
+    }
+}
+
+fn settings_tab_corner_radius(selected_index: usize) -> egui::CornerRadius {
+    match selected_index {
+        0 => egui::CornerRadius {
+            nw: 9,
+            ne: 0,
+            sw: 0,
+            se: 0,
+        },
+        2 => egui::CornerRadius {
+            nw: 0,
+            ne: 9,
+            sw: 0,
+            se: 0,
+        },
+        _ => egui::CornerRadius::ZERO,
+    }
+}
+
+fn mode_tab(
+    ui: &mut egui::Ui,
+    selected: bool,
+    tab_index: usize,
+    label: &'static str,
+    width: f32,
+) -> egui::Response {
+    let visuals = ui.visuals();
+    let fill = settings_tab_fill(visuals, selected);
+    let stroke = settings_tab_stroke(visuals, selected);
     let text_color = theme::tab_text(visuals, selected);
     ui.add(
         egui::Button::selectable(
@@ -1885,23 +1923,68 @@ fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str, width: f32) 
         )
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(egui::CornerRadius::same(9))
+        .corner_radius(settings_tab_corner_radius(tab_index))
         .min_size(egui::vec2(width, 32.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn mode_tab_bar(ui: &mut egui::Ui, selected_mode: Mode) -> Option<Mode> {
+fn mode_tab_bar(ui: &mut egui::Ui, selected_mode: Mode) -> (Option<Mode>, Vec<(Mode, egui::Rect)>) {
     let mut clicked_mode = None;
+    let mut tab_rects = Vec::new();
+    let tabs = settings_tabs();
     ui.columns(3, |columns| {
-        for ((mode, label), column) in settings_tabs().into_iter().zip(columns) {
+        for ((index, (mode, label)), column) in tabs.into_iter().enumerate().zip(columns) {
             let width = column.available_width();
-            if mode_tab(column, selected_mode == mode, label, width).clicked() {
+            let response = mode_tab(column, selected_mode == mode, index, label, width);
+            tab_rects.push((mode, response.rect));
+            if response.clicked() {
                 clicked_mode = Some(mode);
             }
         }
     });
-    clicked_mode
+    (clicked_mode, tab_rects)
+}
+
+fn settings_tabbed_frame<R>(
+    ui: &mut egui::Ui,
+    selected_mode: Mode,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Option<Mode>, egui::InnerResponse<R>) {
+    let content_fill = ui.visuals().window_fill;
+    let border = theme::frame_stroke(ui.visuals());
+    let (clicked_mode, tab_rects, tab_bar_bottom) = egui::Frame::new()
+        .fill(content_fill)
+        .stroke(border)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(0.0)
+        .show(ui, |ui| {
+            ui.style_mut().spacing.item_spacing.x = 0.0;
+            ui.style_mut().spacing.item_spacing.y = 0.0;
+            let (clicked_mode, tab_rects) = mode_tab_bar(ui, selected_mode);
+            (clicked_mode, tab_rects, ui.min_rect().bottom())
+        })
+        .inner;
+
+    let content = egui::Frame::new()
+        .fill(content_fill)
+        .inner_margin(10.0)
+        .show(ui, add_contents);
+
+    for (mode, rect) in tab_rects {
+        if mode == selected_mode {
+            continue;
+        }
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left(), tab_bar_bottom),
+                egui::pos2(rect.right(), tab_bar_bottom),
+            ],
+            border,
+        );
+    }
+
+    (clicked_mode, content)
 }
 
 fn archive_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions, forced: bool) {
@@ -2064,6 +2147,22 @@ mod tests {
         assert!(machine.handle(UiEvent::ScanStarted));
         assert!(machine.handle(UiEvent::PlanReady { executable_count }));
         machine
+    }
+
+    #[test]
+    fn selected_settings_tab_matches_tabbed_content_fill_and_has_no_bottom_edge() {
+        for visuals in [theme::light_visuals(), theme::dark_visuals()] {
+            let selected_fill = settings_tab_fill(&visuals, true);
+            let unselected_fill = settings_tab_fill(&visuals, false);
+            let selected_stroke = settings_tab_stroke(&visuals, true);
+            let unselected_stroke = settings_tab_stroke(&visuals, false);
+
+            assert_eq!(selected_fill, visuals.window_fill);
+            assert_eq!(unselected_fill, visuals.faint_bg_color);
+            assert_ne!(selected_fill, unselected_fill);
+            assert_eq!(selected_stroke, egui::Stroke::NONE);
+            assert_eq!(unselected_stroke, theme::frame_stroke(&visuals));
+        }
     }
 
     #[test]
