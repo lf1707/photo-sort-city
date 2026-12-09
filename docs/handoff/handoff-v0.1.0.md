@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-09
-状态：**第 15 轮 G24–G26 扫描输入校验与进度弹窗状态化完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+状态：**第 16 轮 G27–G28 扫描按钮置灰与布局重排完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 15 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 15 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 15 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，92 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 16 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 16 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 16 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，94 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS；release 二进制 11,721,952 bytes |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 15 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 15 轮后复跑） |
+| `cargo build --release --offline` | PASS |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 16 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 16 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -122,6 +122,15 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 | G25 | 已实现并单元验证；真实 × / 点击外部关闭复验待 Claude | `UiState::Failed` 增加 `scan_failed`；`UiEvent::Error` 携带阶段。状态机新增进度窗口的显示 / 标题 / 可关闭谓词。Executing 仍强制显示且不可手动关闭；Finished / Cancelled / 执行 Failed 绑定持久 `progress_window_open`，可由 × 或点击外部关闭。Cancelled 窗口标题改为独立 `GUI_CANCELLED_TITLE`。新增 `progress_window_tracks_state_and_phase` 覆盖 Executing → Cancelled。 |
 | G26 | 已实现并单元验证；真实「目录不存在」扫描失败复验待 Claude | 扫描线程的非空 `Worker::Failed` 在状态机仍是 `Scanning` 时标记为 `scan_failed=true`；执行线程的同类错误标记 `scan_failed=false`。扫描失败仍进入 Failed 并更新顶部错误消息，但 `progress_window_visible()==false`，不弹进度窗口；执行失败弹标题「执行失败」且可关闭。原有扫描错误单元测试已改断言不显示窗口，执行错误测试断言显示、标题和可关闭。 |
 | 弹窗矩阵 | 已实现并单元验证；真实渲染复验待 Claude | Executing → 「执行中…」 / 显示 / 不可关；Finished → 「执行完成」 / 显示 / 可关；Cancelled → 「已取消」 / 显示 / 可关；执行 Failed → 「执行失败」 / 显示 / 可关；扫描 Failed → 不显示。 |
+
+## 第 16 轮用户验收 UI 调整（G27–G28）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G27 | 已实现并单元验证；真实 hover / 输入目录后按钮恢复待 Claude | 新增 `scan_inputs_ready()` 复用第 15 轮 `scan_input_error()` 语义：归档要求源和目标目录非空白，去重 / ProRAW 只要求单一目录非空白。中央面板的「扫描并生成计划」用 `add_enabled(!busy && scan_inputs_ready(...))`；目录未就绪时按钮不可点并显示 `GUI_SCAN_DISABLED_HINT`，目录就绪后自动恢复。空输入校验仍在 `App::scan()` 保留为防御式兜底。新增 `scan_button_is_disabled_until_mode_directories_are_ready` 覆盖三种模式。 |
+| G28 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | CentralPanel 顺序改为：常驻扫描按钮行 → 常驻「工作区」目录组 → 常驻「计划」组 → 新增「设置」组。工作区 / 计划 / 设置主体放在 vertical ScrollArea，按钮行保持在滚动区外，窗口高度不足时设置区仍可达。设置组内是归档 / 去重清理 / ProRAW 预处理页签和当前模式选项；模式页签从顶部移到设置区，目录框全部留在工作区。页签仍通过 `requested_mode()` 过滤当前重复点击，并用现有 `ModeSwitched` 状态机清空计划、确认、进度和消息。切换后工作区按模式显示两个目录或单一目录；计划空时沿用 `GUI_PLAN_EMPTY` 占位文案。新增 `settings_tab_click_switches_mode_and_workspace_shape` 强化页签 → 状态机 → 工作区形态断言。 |
+
+第 16 轮可见分组标题、页签和普通文字继续使用 G23 后的主题派色路径：设置组标题走 `theme::group_heading_text()`，选中 / 未选中页签走 `theme::tab_text()`，普通说明和选项文字使用本项目安装的 theme visuals；没有新增写死颜色。
 
 ## 第 8 轮 G15 处理状态
 
@@ -228,6 +237,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 - GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
+- G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
 - G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和选中页签白字。
@@ -239,7 +249,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 15 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 16 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
