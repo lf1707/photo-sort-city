@@ -132,6 +132,21 @@ fn requested_mode(clicked: Option<Mode>, previous: Mode) -> Option<Mode> {
     clicked.filter(|mode| *mode != previous)
 }
 
+fn scan_input_error(mode: Mode, source: &str, target: &str) -> Option<&'static str> {
+    let source = if mode == Mode::Archive {
+        source
+    } else {
+        target
+    };
+    if source.trim().is_empty() {
+        Some(strings::GUI_SOURCE_REQUIRED)
+    } else if mode == Mode::Archive && target.trim().is_empty() {
+        Some(strings::GUI_TARGET_REQUIRED)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum UiState {
     Idle,
@@ -157,6 +172,7 @@ enum UiState {
     },
     Failed {
         reason: String,
+        scan_failed: bool,
     },
 }
 
@@ -185,6 +201,7 @@ enum UiEvent {
     },
     Error {
         reason: String,
+        scan_failed: bool,
     },
     ModeSwitched,
 }
@@ -221,6 +238,30 @@ impl GuiStateMachine {
 
     fn can_cancel(&self) -> bool {
         matches!(self.state, UiState::Executing { .. })
+    }
+
+    fn progress_window_visible(&self) -> bool {
+        match self.state {
+            UiState::Executing { .. } | UiState::Finished { .. } | UiState::Cancelled { .. } => {
+                true
+            }
+            UiState::Failed { scan_failed, .. } => !scan_failed,
+            _ => false,
+        }
+    }
+
+    fn progress_window_title(&self) -> &'static str {
+        match self.state {
+            UiState::Executing { .. } => strings::GUI_EXECUTING_STATUS,
+            UiState::Finished { .. } => strings::GUI_DONE,
+            UiState::Cancelled { .. } => strings::GUI_CANCELLED_TITLE,
+            UiState::Failed { .. } => strings::GUI_FAILED_STATUS,
+            _ => strings::GUI_EXECUTING_STATUS,
+        }
+    }
+
+    fn progress_window_closable(&self) -> bool {
+        !matches!(self.state, UiState::Executing { .. })
     }
 
     fn executable_count(&self) -> Option<usize> {
@@ -284,6 +325,7 @@ impl GuiStateMachine {
                 if failed {
                     UiState::Failed {
                         reason: strings::GUI_RESULT_FAILED.to_string(),
+                        scan_failed: false,
                     }
                 } else {
                     UiState::Finished { completed, total }
@@ -292,9 +334,16 @@ impl GuiStateMachine {
             (UiState::Executing { .. }, UiEvent::Cancelled { completed, total }) => {
                 UiState::Cancelled { completed, total }
             }
-            (UiState::Scanning | UiState::Executing { .. }, UiEvent::Error { reason }) => {
-                UiState::Failed { reason }
-            }
+            (
+                UiState::Scanning | UiState::Executing { .. },
+                UiEvent::Error {
+                    reason,
+                    scan_failed,
+                },
+            ) => UiState::Failed {
+                reason,
+                scan_failed,
+            },
             (
                 UiState::Idle
                 | UiState::Planned { .. }
@@ -631,6 +680,7 @@ pub struct App {
     search: String,
     pending_plan: Option<Arc<plan::BuiltPlan>>,
     confirm_answer: Option<bool>,
+    progress_window_open: bool,
     message: String,
     font_missing: bool,
     hover_source: bool,
@@ -673,6 +723,7 @@ impl App {
             search: String::new(),
             pending_plan: None,
             confirm_answer: None,
+            progress_window_open: false,
             message: if loaded.config_corrupt {
                 strings::CLI_CONFIG_CORRUPT.to_string()
             } else {
@@ -710,6 +761,10 @@ impl App {
     }
 
     fn scan(&mut self) {
+        if let Some(message) = scan_input_error(self.mode, &self.source, &self.target) {
+            self.message = message.to_string();
+            return;
+        }
         if !self.ui_state.handle(UiEvent::ScanStarted) {
             return;
         }
@@ -1000,6 +1055,7 @@ impl App {
                                     failed,
                                 });
                             }
+                            self.progress_window_open = true;
                             self.message = strings::gui_execute_finished(
                                 state.completed,
                                 state.failures.len(),
@@ -1007,9 +1063,12 @@ impl App {
                             );
                         } else {
                             self.message = message;
+                            let scan_failed = matches!(self.ui_state.state(), UiState::Scanning);
                             self.ui_state.handle(UiEvent::Error {
                                 reason: strings::GUI_RESULT_FAILED.to_string(),
+                                scan_failed,
                             });
+                            self.progress_window_open = !scan_failed;
                         }
                     }
                     Worker::Csv(result) => match result {
@@ -1032,6 +1091,7 @@ impl App {
                                 failed,
                             });
                         }
+                        self.progress_window_open = true;
                         self.message = strings::gui_execute_finished(
                             result.completed,
                             result.failed,
@@ -1432,15 +1492,15 @@ impl eframe::App for App {
         });
 
         let state = self.progress.lock().unwrap().clone();
-        if matches!(
-            self.ui_state.state(),
-            UiState::Executing { .. }
-                | UiState::Finished { .. }
-                | UiState::Cancelled { .. }
-                | UiState::Failed { .. }
-        ) {
+        if self.ui_state.progress_window_visible() {
             ui.ctx().request_repaint();
-            egui::Window::new(strings::GUI_EXECUTING_STATUS).show(ui.ctx(), |ui| {
+            let title = self.ui_state.progress_window_title();
+            let mut window = egui::Window::new(title);
+            let mut window_open = self.progress_window_open;
+            if self.ui_state.progress_window_closable() {
+                window = window.open(&mut window_open);
+            }
+            let window_response = window.show(ui.ctx(), |ui| {
                 let ratio = if state.total == 0 {
                     0.0
                 } else {
@@ -1474,6 +1534,22 @@ impl eframe::App for App {
                     }
                 }
             });
+            if let Some(window_response) = window_response {
+                let window_rect = window_response.response.rect;
+                let clicked_outside = ui.input(|input| {
+                    input.pointer.primary_clicked()
+                        && input
+                            .pointer
+                            .interact_pos()
+                            .is_none_or(|position| !window_rect.contains(position))
+                });
+                if clicked_outside {
+                    window_open = false;
+                }
+            }
+            if self.ui_state.progress_window_closable() {
+                self.progress_window_open = window_open;
+            }
         }
 
         if let UiState::Confirming { executable_count } = self.ui_state.state() {
@@ -2191,6 +2267,69 @@ mod tests {
     }
 
     #[test]
+    fn scan_input_validation_keeps_initial_state_idle() {
+        assert_eq!(
+            scan_input_error(Mode::Archive, "", ""),
+            Some(strings::GUI_SOURCE_REQUIRED)
+        );
+        assert_eq!(
+            scan_input_error(Mode::Archive, "/tmp/source", "   "),
+            Some(strings::GUI_TARGET_REQUIRED)
+        );
+        assert_eq!(
+            scan_input_error(Mode::Dedup, "/tmp/source", "   "),
+            Some(strings::GUI_SOURCE_REQUIRED)
+        );
+        assert_eq!(
+            scan_input_error(Mode::Archive, "/tmp/source", "/tmp/target"),
+            None
+        );
+        assert_eq!(
+            scan_input_error(Mode::Dedup, "/tmp/ignored", "/tmp/source"),
+            None
+        );
+
+        let machine = GuiStateMachine::default();
+        if let Some(message) = scan_input_error(Mode::Archive, "", "") {
+            assert_eq!(message, strings::GUI_SOURCE_REQUIRED);
+        } else {
+            panic!("empty archive input must be rejected");
+        }
+        assert_eq!(machine.state(), &UiState::Idle);
+    }
+
+    #[test]
+    fn progress_window_tracks_state_and_phase() {
+        let mut machine = GuiStateMachine::default();
+        assert!(machine.handle(UiEvent::ScanStarted));
+        assert!(machine.handle(UiEvent::Error {
+            reason: strings::GUI_FAILED_STATUS.into(),
+            scan_failed: true,
+        }));
+        assert!(!machine.progress_window_visible());
+        assert!(machine.progress_window_closable());
+
+        let mut machine = executing_machine();
+        assert!(machine.progress_window_visible());
+        assert_eq!(
+            machine.progress_window_title(),
+            strings::GUI_EXECUTING_STATUS
+        );
+        assert!(!machine.progress_window_closable());
+
+        assert!(machine.handle(UiEvent::Cancelled {
+            completed: 1,
+            total: 3,
+        }));
+        assert!(machine.progress_window_visible());
+        assert_eq!(
+            machine.progress_window_title(),
+            strings::GUI_CANCELLED_TITLE
+        );
+        assert!(machine.progress_window_closable());
+    }
+
+    #[test]
     fn plan_readiness_clears_busy_and_controls_execution_visibility() {
         let mut machine = GuiStateMachine::default();
         assert!(!machine.can_execute());
@@ -2322,10 +2461,12 @@ mod tests {
         let mut machine = GuiStateMachine::default();
         assert!(machine.handle(UiEvent::ScanStarted));
         assert!(machine.handle(UiEvent::Error {
-            reason: "scan failed".into()
+            reason: "scan failed".into(),
+            scan_failed: true,
         }));
         assert!(matches!(machine.state(), UiState::Failed { .. }));
         assert!(!machine.is_busy());
+        assert!(!machine.progress_window_visible());
     }
 
     #[test]
@@ -2345,6 +2486,7 @@ mod tests {
             },
             UiState::Failed {
                 reason: "previous".into(),
+                scan_failed: true,
             },
         ] {
             let mut machine = GuiStateMachine { state: initial };
@@ -2354,9 +2496,13 @@ mod tests {
 
         let mut machine = executing_machine();
         assert!(machine.handle(UiEvent::Error {
-            reason: "execution failed".into()
+            reason: "execution failed".into(),
+            scan_failed: false,
         }));
         assert!(matches!(machine.state(), UiState::Failed { .. }));
+        assert!(machine.progress_window_visible());
+        assert_eq!(machine.progress_window_title(), strings::GUI_FAILED_STATUS);
+        assert!(machine.progress_window_closable());
     }
 
     #[test]
@@ -2379,6 +2525,7 @@ mod tests {
             },
             UiState::Failed {
                 reason: "failed".into(),
+                scan_failed: true,
             },
         ] {
             let mut machine = GuiStateMachine { state: initial };
