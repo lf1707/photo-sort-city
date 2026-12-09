@@ -78,11 +78,11 @@ pub fn primary_button_fill(visuals: &eframe::egui::Visuals) -> eframe::egui::Col
 }
 
 pub fn frame_border(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
-    if visuals.dark_mode {
-        eframe::egui::Color32::from_rgb(62, 96, 150)
-    } else {
-        eframe::egui::Color32::from_rgb(147, 197, 253)
-    }
+    visuals.widgets.active.bg_fill
+}
+
+pub fn frame_stroke(visuals: &eframe::egui::Visuals) -> eframe::egui::Stroke {
+    eframe::egui::Stroke::new(1.6, frame_border(visuals))
 }
 
 pub fn frame_glow(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
@@ -113,6 +113,33 @@ fn perceived_brightness(color: eframe::egui::Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_frame_border_is_theme_contrast() {
+        let dark = dark_visuals();
+        let light = light_visuals();
+
+        assert_eq!(
+            frame_border(&light),
+            light.widgets.active.bg_fill,
+            "light borders derive from the active theme color"
+        );
+        assert_eq!(
+            frame_border(&dark),
+            dark.widgets.active.bg_fill,
+            "dark borders derive from the active theme color"
+        );
+        assert!(
+            perceived_brightness(frame_border(&light)) < perceived_brightness(light.faint_bg_color),
+            "light-theme group borders must read as dark lines"
+        );
+        assert!(
+            perceived_brightness(frame_border(&dark)) > perceived_brightness(dark.faint_bg_color),
+            "dark-theme group borders must read as bright lines"
+        );
+        assert!(frame_stroke(&light).width >= 1.5);
+        assert!(frame_stroke(&dark).width >= 1.5);
+    }
 
     #[test]
     fn light_backgrounds_are_brighter_than_dark_backgrounds() {

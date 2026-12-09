@@ -1462,8 +1462,14 @@ impl eframe::App for App {
                         }
                     });
 
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     group_frame(ui, strings::GUI_SETTINGS_GROUP, |ui| {
+                        if let Some(mode) = mode_tab_bar(ui, self.mode) {
+                            clicked_mode = Some(mode);
+                        }
+                        ui.add_space(6.0);
                         match self.mode {
                             Mode::Archive => {
                                 let forced = source_forces_copy(&self.source);
@@ -1475,11 +1481,6 @@ impl eframe::App for App {
                             Mode::DtPrep => {
                                 dt_prep_options(ui, &mut self.options);
                             }
-                        }
-
-                        ui.add_space(6.0);
-                        if let Some(mode) = mode_tab_bar(ui, self.mode) {
-                            clicked_mode = Some(mode);
                         }
                     });
                 });
@@ -1846,7 +1847,7 @@ fn group_frame<R>(
 ) -> egui::InnerResponse<R> {
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(1.0, theme::frame_border(ui.visuals())))
+        .stroke(theme::frame_stroke(ui.visuals()))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(10.0)
         .shadow(egui::Shadow {
