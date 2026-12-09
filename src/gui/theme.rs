@@ -41,21 +41,11 @@ pub fn primary_button_text() -> eframe::egui::Color32 {
     eframe::egui::Color32::WHITE
 }
 
-pub fn tab_text(
-    visuals: &eframe::egui::Visuals,
-    selected: bool,
-    hovered: bool,
-) -> eframe::egui::Color32 {
+pub fn tab_text(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Color32 {
     if selected {
-        visuals.selection.stroke.color
-    } else if !visuals.dark_mode {
-        if hovered {
-            eframe::egui::Color32::from_rgb(100, 116, 139)
-        } else {
-            eframe::egui::Color32::from_rgb(71, 85, 105)
-        }
+        primary_button_text()
     } else {
-        visuals.strong_text_color()
+        field_label_text(visuals)
     }
 }
 
@@ -69,6 +59,18 @@ pub fn field_label_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color3
 
 pub fn group_heading_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
     field_label_text(visuals)
+}
+
+pub fn app_title_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    if visuals.dark_mode {
+        visuals.strong_text_color()
+    } else {
+        eframe::egui::Color32::from_rgb(15, 23, 42)
+    }
+}
+
+pub fn secondary_text(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    visuals.text_color()
 }
 
 pub fn primary_button_fill(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
@@ -147,16 +149,21 @@ mod tests {
 
         assert_eq!(primary_button_text(), eframe::egui::Color32::WHITE);
         assert_eq!(
-            tab_text(&light, false, false),
-            eframe::egui::Color32::from_rgb(71, 85, 105)
+            tab_text(&light, false),
+            eframe::egui::Color32::from_rgb(51, 65, 85)
         );
-        assert_eq!(
-            tab_text(&light, false, true),
-            eframe::egui::Color32::from_rgb(100, 116, 139)
-        );
+        assert_eq!(tab_text(&light, true), primary_button_text());
         assert_eq!(
             group_heading_text(&light),
             eframe::egui::Color32::from_rgb(51, 65, 85)
+        );
+        assert_eq!(
+            app_title_text(&light),
+            eframe::egui::Color32::from_rgb(15, 23, 42)
+        );
+        assert_eq!(
+            secondary_text(&light),
+            eframe::egui::Color32::from_rgb(30, 41, 59)
         );
         assert_eq!(
             field_label_text(&light),
@@ -168,11 +175,36 @@ mod tests {
             eframe::egui::Color32::from_rgb(37, 99, 235)
         );
 
-        assert_eq!(tab_text(&dark, false, false), dark.strong_text_color());
-        assert_eq!(tab_text(&dark, false, true), dark.strong_text_color());
-        assert_eq!(tab_text(&dark, true, false), dark.selection.stroke.color);
+        assert_eq!(tab_text(&dark, false), dark.strong_text_color());
+        assert_eq!(tab_text(&dark, true), primary_button_text());
         assert_eq!(group_heading_text(&dark), dark.strong_text_color());
         assert_eq!(field_label_text(&dark), dark.strong_text_color());
+        assert_eq!(app_title_text(&dark), dark.strong_text_color());
+        assert_eq!(secondary_text(&dark), dark.text_color());
         assert_eq!(primary_button_fill(&dark), dark.widgets.active.bg_fill);
+    }
+
+    #[test]
+    fn status_text_colors_match_theme() {
+        let context = eframe::egui::Context::default();
+        context.set_theme(ThemePreference::Light);
+        assert_eq!(
+            status_warning(&context),
+            eframe::egui::Color32::from_rgb(180, 83, 9)
+        );
+        assert_eq!(
+            status_error(&context),
+            eframe::egui::Color32::from_rgb(185, 28, 28)
+        );
+
+        context.set_theme(ThemePreference::Dark);
+        assert_eq!(
+            status_warning(&context),
+            eframe::egui::Color32::from_rgb(255, 255, 0)
+        );
+        assert_eq!(
+            status_error(&context),
+            eframe::egui::Color32::from_rgb(248, 113, 113)
+        );
     }
 }

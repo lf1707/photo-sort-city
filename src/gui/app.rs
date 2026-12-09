@@ -565,11 +565,11 @@ fn sponsor_image(name: &'static str) -> Option<&'static [u8]> {
     }
 }
 
-fn load_sponsor_texture(
+fn load_texture_from_bytes(
     context: &egui::Context,
-    name: &'static str,
+    name: impl Into<String>,
+    bytes: &'static [u8],
 ) -> Option<egui::TextureHandle> {
-    let bytes = sponsor_image(name)?;
     let image = image::load_from_memory(bytes).ok()?;
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
@@ -578,10 +578,26 @@ fn load_sponsor_texture(
         .map(|pixel| egui::Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
         .collect();
     Some(context.load_texture(
-        format!("sponsor-{name}"),
+        name.into(),
         egui::ColorImage::new([width as usize, height as usize], pixels),
         egui::TextureOptions::LINEAR,
     ))
+}
+
+fn load_sponsor_texture(
+    context: &egui::Context,
+    name: &'static str,
+) -> Option<egui::TextureHandle> {
+    let bytes = sponsor_image(name)?;
+    load_texture_from_bytes(context, format!("sponsor-{name}"), bytes)
+}
+
+fn load_logo_texture(context: &egui::Context) -> Option<egui::TextureHandle> {
+    load_texture_from_bytes(
+        context,
+        "logo",
+        include_bytes!("../../assets/icons/icon_128x128.png").as_slice(),
+    )
 }
 
 fn sponsor_texture_names() -> &'static [&'static str] {
@@ -605,6 +621,7 @@ pub struct App {
     draft_settings: config::Settings,
     show_settings: bool,
     show_about: bool,
+    logo_texture: Option<egui::TextureHandle>,
     sponsor_textures: BTreeMap<&'static str, egui::TextureHandle>,
     sponsor_zoom: Option<&'static str>,
     plan: Option<Arc<plan::BuiltPlan>>,
@@ -635,6 +652,7 @@ impl App {
         config::apply_shell_keys(&mut settings);
         let mode = settings.last_mode.into();
         let sponsor_textures = load_sponsor_textures(&context.egui_ctx);
+        let logo_texture = load_logo_texture(&context.egui_ctx);
         Self {
             source: settings.last_source.display().to_string(),
             target: settings.last_target.display().to_string(),
@@ -645,6 +663,7 @@ impl App {
             draft_settings: settings,
             show_settings: false,
             show_about: false,
+            logo_texture,
             sponsor_textures,
             sponsor_zoom: None,
             plan: None,
@@ -1105,6 +1124,20 @@ impl eframe::App for App {
         let hovered = ui.ctx().input(|input| input.raw.hovered_files.len());
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(texture) = &self.logo_texture {
+                    ui.add(
+                        egui::Image::from_texture(egui::load::SizedTexture::new(
+                            texture.id(),
+                            egui::vec2(28.0, 32.0),
+                        ))
+                        .max_size(egui::vec2(28.0, 32.0)),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(strings::APP_NAME)
+                        .strong()
+                        .color(theme::app_title_text(ui.visuals())),
+                );
                 if ui.button(strings::GUI_SETTINGS).clicked() {
                     self.draft_settings = self.settings.clone();
                     self.show_about = false;
@@ -1480,7 +1513,29 @@ impl eframe::App for App {
             egui::Window::new(strings::GUI_ABOUT)
                 .open(&mut self.show_about)
                 .show(ui.ctx(), |ui| {
-                    ui.label(strings::gui_about(crate::cli::app_version()));
+                    ui.horizontal(|ui| {
+                        if let Some(texture) = &self.logo_texture {
+                            ui.add(
+                                egui::Image::from_texture(egui::load::SizedTexture::new(
+                                    texture.id(),
+                                    egui::vec2(64.0, 64.0),
+                                ))
+                                .max_size(egui::vec2(64.0, 64.0)),
+                            );
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(strings::APP_NAME)
+                                    .heading()
+                                    .strong()
+                                    .color(theme::app_title_text(ui.visuals())),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("v{}", crate::cli::app_version()))
+                                    .color(theme::secondary_text(ui.visuals())),
+                            );
+                        });
+                    });
                     ui.separator();
                     ui.label(strings::GUI_ABOUT_INTRO);
                     ui.label(strings::GUI_ABOUT_FEATURES);
@@ -1719,11 +1774,6 @@ fn group_frame<R>(
 
 fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
     let visuals = ui.visuals();
-    let tab_id = ui.next_auto_id();
-    let hovered = ui
-        .ctx()
-        .read_response(tab_id)
-        .is_some_and(|response| response.hovered());
     let (fill, stroke) = if selected {
         (visuals.selection.bg_fill, visuals.selection.stroke)
     } else {
@@ -1732,7 +1782,7 @@ fn mode_tab(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Res
             egui::Stroke::new(1.0, theme::frame_border(visuals)),
         )
     };
-    let text_color = theme::tab_text(visuals, selected, hovered);
+    let text_color = theme::tab_text(visuals, selected);
     ui.add(
         egui::Button::selectable(
             selected,
@@ -1964,6 +2014,23 @@ mod tests {
         assert_eq!(textures.len(), sponsor_texture_names().len());
         assert!(textures.contains_key(strings::GUI_SPONSOR_WECHAT));
         assert!(textures.contains_key(strings::GUI_SPONSOR_ALIPAY));
+    }
+
+    #[test]
+    fn logo_texture_initializes_from_embedded_icon() {
+        let context = egui::Context::default();
+        let texture = load_logo_texture(&context);
+
+        let texture = texture.expect("embedded logo should initialize");
+        assert!(texture.resolution_vec2().x > 0.0);
+        assert!(texture.resolution_vec2().y > 0.0);
+    }
+
+    #[test]
+    fn invalid_texture_bytes_do_not_initialize() {
+        let context = egui::Context::default();
+
+        assert!(load_texture_from_bytes(&context, "invalid", b"not-a-png").is_none());
     }
 
     #[test]

@@ -276,7 +276,3 @@ pub fn gui_dt_preview(count: usize) -> String {
 pub fn gui_config_saved(path: &std::path::Path) -> String {
     format!("设置已保存：{}", path.display())
 }
-
-pub fn gui_about(version: &str) -> String {
-    format!("{} v{version}", APP_NAME)
-}
