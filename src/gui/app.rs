@@ -1826,6 +1826,7 @@ fn group_frame<R>(
 
 fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
     let visuals = ui.visuals();
+    let size = mode_card_header_size(ui, selected, label);
     let fill = theme::mode_card_header_fill(visuals, selected);
     let indicator = if selected {
         strings::GUI_MODE_CARD_EXPANDED_INDICATOR
@@ -1853,9 +1854,26 @@ fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> e
         .fill(fill)
         .stroke(stroke)
         .corner_radius(corner_radius)
-        .min_size(egui::vec2(ui.available_width(), 34.0)),
+        .min_size(size),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn mode_card_header_size(ui: &egui::Ui, selected: bool, label: &'static str) -> egui::Vec2 {
+    let indicator = if selected {
+        strings::GUI_MODE_CARD_EXPANDED_INDICATOR
+    } else {
+        strings::GUI_MODE_CARD_COLLAPSED_INDICATOR
+    };
+    let text = format!("{indicator} {label}");
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let text_width = ui.painter().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text, font_id, egui::Color32::WHITE)
+            .size()
+            .x
+    });
+    egui::vec2(text_width + ui.spacing().button_padding.x * 2.0, 34.0)
 }
 
 fn settings_mode_cards(
@@ -1868,10 +1886,10 @@ fn settings_mode_cards(
     let mut card_layouts = Vec::new();
 
     ui.style_mut().spacing.item_spacing.y = 0.0;
-    ui.columns(3, |columns| {
-        for (index, (mode, label)) in mode_cards().into_iter().enumerate() {
+    ui.horizontal(|headers| {
+        for (mode, label) in mode_cards() {
             let selected = selected_mode == mode;
-            let response = mode_card_header(&mut columns[index], selected, label);
+            let response = mode_card_header(headers, selected, label);
             card_layouts.push(ModeCardLayout {
                 mode,
                 rect: response.rect,
@@ -2128,6 +2146,7 @@ mod tests {
         theme::apply(&context);
         let mut options = UiArchiveOptions::default();
         let mut layouts = Vec::new();
+        let mut expected_widths = Vec::new();
         let output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2140,6 +2159,13 @@ mod tests {
                 egui::CentralPanel::default().show(context, |ui| {
                     let (_, rendered_layouts) =
                         settings_mode_cards(ui, Mode::Dedup, &mut options, false);
+                    expected_widths = rendered_layouts
+                        .iter()
+                        .zip(mode_cards())
+                        .map(|(_, (mode, label))| {
+                            mode_card_header_size(ui, Mode::Dedup == mode, label).x
+                        })
+                        .collect();
                     layouts = rendered_layouts;
                 });
             },
@@ -2147,11 +2173,21 @@ mod tests {
         output.drop_without_applying_deltas();
 
         assert_eq!(layouts.len(), 3);
+        for (index, (layout, (mode, _))) in layouts.iter().zip(mode_cards()).enumerate() {
+            assert_eq!(layout.mode, mode);
+            assert!(layout.rect.width() > expected_widths[index]);
+            assert!(layout.rect.width() < 800.0 / 3.0);
+        }
+        let widths: Vec<_> = layouts.iter().map(|layout| layout.rect.width()).collect();
+        assert!(widths[0] < widths[1] && widths[1] < widths[2]);
+        assert_ne!(widths[0], widths[1]);
+        assert_ne!(widths[1], widths[2]);
+        assert_ne!(widths[0], widths[2]);
         for pair in layouts.windows(2) {
             let (left, right) = (&pair[0], &pair[1]);
             assert_eq!(left.rect.top(), right.rect.top());
             assert_eq!(left.rect.height(), right.rect.height());
-            assert!(left.rect.right() <= right.rect.left());
+            assert!(left.rect.right() < right.rect.left());
         }
         assert_only_selected_card_is_expanded(Mode::Dedup, &layouts);
         let header_row = layouts
