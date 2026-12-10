@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-10
-状态：**第 24 轮 G36 书签卡头层叠完成；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
+状态：**第 27 轮 G39 卡头名字测量与绘制同源修复完成；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `8edd03e`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 24 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 24 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 24 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，98 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 27 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 27 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 27 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，101 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS（第 24 轮后复跑） |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 24 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 24 轮后复跑） |
+| `cargo build --release --offline` | PASS（第 27 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 27 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 27 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -180,6 +180,24 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 |---|---|---|
 | G36 | 已实现并单元验证；真实层叠边界 / 被盖区不可选中 / 深浅色截图待 Claude | G35 的自然间隔改为固定比例层叠：`mode_card_header_rects()` 仍按当前 Button text style 实测卡头宽度，但下一个卡头的左边缘推进到上一个卡头左缘加其宽度 70%，因此后一个左边缘盖住前一个右侧约 30%。`mode_card_paint_order()` 保留左到右视觉位置，先按视觉顺序绘制未选卡头，最后绘制选中卡头；这意味着选中卡即使排第一也压在后面卡头上，全部未选卡按自然级联顺序绘制。`mode_card_header()` 改用 `Ui::place()` 放到精确 rect，点击返回按绘制顺序最后命中的模式，因此重叠处后卡 / 选中卡接收点击，未被盖住的可见段仍响应原卡。卡头配色、箭头、圆角、描边、状态机 / 置灰逻辑、唯一展开语义和下方全宽选项框不变；既有 theme 边框在浅 / 深色下仍提供重叠边界。几何测试改为断言相邻物理重叠等于前一宽度 30%（允许 egui 坐标取整误差）、同行同高且选项框全宽；新增 `selected_mode_card_paints_last_even_when_first`，覆盖三种选中态绘制顺序；真实 egui 点击测试增加三例：选中 Archive 与 Dedup 的重叠点仍返回 Archive，Dedup 被 DtPrep 盖住的右侧重叠点返回 DtPrep，Dedup 可见中点返回 Dedup。 |
 
+## 第 25 轮用户验收 UI 调整（G37）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G37 | 已实现并单元验证；真实文字左对齐 / 截断 / 层叠留白 / 深浅色截图待 Claude | 删除三个卡头文字前拼接的 ▾ / ▸，`strings.rs` 中的 `GUI_MODE_CARD_EXPANDED_INDICATOR` 和 `GUI_MODE_CARD_COLLAPSED_INDICATOR` 一并移除；收起 / 展开仍由现有选中蓝底、描边和唯一内容区区分。`mode_card_header_name_width()` 只实测模式名单行 no-wrap 宽度，`mode_card_header_size()` 用 `（名字宽 + 左侧小内边距） / (1 - 30%)` 求总宽，使右侧空白至少覆盖下一步进宽度的 30%。Button 改用 `left_text` 左对齐模式名并启用 `truncate`，名字只保留 button frame 的左侧小内边距，不换行；选中 / 未选中配色、点击、置灰和唯一展开逻辑不变。几何测试改为校验宽度公式、名字左边界 / 左内边距、右侧空白 ≥ 物理重叠宽度；新增卡名无箭头字符测试。`mode_card_header_rects()` 不再依赖选中态计算几何，真实 egui 点击测试继续通过。 |
+
+## 第 26 轮用户验收 UI 调整（G38）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G38 | 已实现并单元验证；真实三种选中组合 / 深浅色截图待 Claude | 更正 G36 的「选中卡最后绘制」方案：`mode_card_paint_order()` 不再接收选中态，恒定返回 `[0, 1, 2]`，三个书签头始终按链条左到右绘制；选中语义只继续由 theme 的蓝底白字 / 加粗描边表达，z 顺序与选择状态解耦。`mode_card_header()` 保持名字 `left_text`、单行 no-wrap 宽度实测和 `truncate`，总宽继续为 `(名字宽 + 左内边距) / 0.7`，使每个头的右侧 30% 是空白预留区。新增任意选中组合的几何测试，用同一 egui UI 中实测的名字宽度和左内边距断言 `next.left >= this.left + 0.7*this.width >= this.name 右缘`（含 0.1px 坐标容差），因此后一个头最多盖住前一个头空白，三个名字在三种选择下都完整可见。真实 egui 点击测试更新为绘制顺序命中：第一 / 第二重叠点属于后画的 Dedup，第二 / 第三重叠点属于后画的 DtPrep；三个卡头各自名字中心（未被后头覆盖）在选中 Archive 时分别命中自身。`cargo fmt/clippy/test/release build` 与 21 项行为探针已复跑通过；本栏按三栏记录，无已知本轮未实现项。 |
+
+## 第 27 轮用户验收 UI 调整（G39）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G39 | 已实现并单元验证；真实三种选中组合 / 深浅色桌面截图待 Claude | 根因是几何测量用 Button text style 的 `layout_no_wrap` 结果，但实际绘制仍交给 Button：Button 自身的 truncate 会在内部空间不足时产出省略号，其内部布局和 padding 与外部几何测量不同源。`mode_card_header()` 不再用 Button text 渲染名字：卡头 rect 先用 `Ui::allocate_rect(rect, Sense::click())` 注册为完整点击目标，背景 / 描边由 painter 绘制；模式名通过新增 `mode_card_header_name_galley()` 用 `Painter::layout_no_wrap()` 生成 renderer-level galley，再由 `Painter::galley()` 在 `rect.left + button_padding.x`、垂直居中处左对齐绘制，因此完全绕开 Button truncate。`mode_card_header_size()` 使用同一个 galley helper 的实测宽度，总宽为 `(renderer 级名字宽 + 左右各一个 button padding) / 0.7`；可见名字右缘因此满足 `rect.left + 0.7*rect.width`，后一个卡头只能覆盖右 padding 加 30% 空白预留区。测试改为使用同一个 `layout_no_wrap` helper 断言三种选中组合下名字右缘不超过 0.7 倍卡头宽，且后头左缘不早于该预留起点；新增渲染调用路径的 galley 测试，断言三个模式名文本一致、只有一行且 `elided == false`（无省略号）。theme、文案、状态机、选中配色、点击命中顺序和唯一展开语义不变；`cargo fmt/clippy/test/release build` 与 21 项行为探针已复跑通过，无已知本轮未实现项。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -287,10 +305,10 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
-- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 改为手风琴式，G34 再把三卡头更正为同行横排，G35 改为按名字 text-fit，G36 再把相邻卡头改为 30% 重叠层叠；卡头贴合宽度、重叠边界、真实被盖区 hit-test、卡头到选项框衔接、收起 / 展开切换、箭头位置、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
+- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 改为手风琴式，G34 再把三卡头更正为同行横排，G35 改为按名字 text-fit，G36 再把相邻卡头改为 30% 重叠层叠，G37 删除箭头并为重叠预留右侧空白，G38 更正为固定左到右绘制，G39 改为 renderer-level galley 测量并绕开 Button truncate；卡头贴合宽度、名字左对齐 / 单行完整显示、重叠区只压空白、真实重叠与名字区 hit-test、卡头到选项框衔接、收起 / 展开切换、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
-- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G35 text-fit 展开卡头白色文字、G36 层叠重叠边界和收起卡头箭头可读性。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G35 text-fit 展开卡头白色文字、G39 三种选中组合下层叠边界与完整名字可见性。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
