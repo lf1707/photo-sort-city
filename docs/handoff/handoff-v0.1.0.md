@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-10
-状态：**第 21 轮 G33 手风琴式模式卡完成，G32 的三卡同时渲染已修正；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
+状态：**第 22 轮 G34 三卡头横排完成；G33 保留唯一展开语义，本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 21 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 21 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 21 轮后复跑） |
-| `cargo test --offline --all-features` | PASS，96 tests / 0 failed / 0 ignored |
+| `cargo fmt --all -- --check` | PASS（第 22 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 22 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 22 轮后复跑） |
+| `cargo test --offline --all-features` | PASS，97 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS（第 21 轮后复跑） |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 21 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 21 轮后复跑） |
+| `cargo build --release --offline` | PASS（第 22 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 22 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 22 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -162,6 +162,12 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 |---|---|---|
 | G33 | 已实现并单元验证；真实手风琴布局 / 卡头点击 / 深浅色截图待 Claude | G32 的「三张卡同时渲染选项」已按用户反馈修正为手风琴行为。三张卡头仍竖向排列，但只有当前 `Mode` 对应的卡展开并调用模式专属选项闭包；收起卡在卡头后直接跳过选项区，不再创建任何选项 Frame / 控件。展开态继续使用 G32 的选中样式（蓝卡头 + 白字 + 蓝色高亮卡描边），收起态继续用普通卡头样式；卡头分别带 `strings.rs` 中的 ▾ / ▸ 视觉提示。点击收起卡头返回新模式，经现有 `requested_mode()` 切换 `App.mode` 并触发现有 `ModeSwitched` 清空流程；点击已展开卡头返回同一模式，被 `requested_mode()` 过滤为无切换，因此选择「保持展开」。删除 `ModeCardContent` 和旧的三卡同时渲染选项测试；新增三种当前模式的唯一展开渲染测试，并新增真实 egui 点击测试：初始仅 Archive 展开且 Dedup / DtPrep 无选项区，点击 Dedup 卡头得到切换请求并验证 `ModeSwitched` 清空计划，下一帧仅 Dedup 展开且另外两张无选项区。全量两 feature 测试与行为探针已复跑；箭头对齐、实际展开高度和深浅色对比仍需 Claude 桌面截图复验。 |
 
+## 第 22 轮用户验收 UI 调整（G34）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G34 | 已实现并单元验证；真实横排布局 / 卡头点击 / 深浅色截图待 Claude | G33 的三卡头竖排布局更正为三等分横排：`settings_mode_cards()` 用 `egui::Ui::columns(3, ...)` 一次渲染归档 / 去重清理 / ProRAW 预处理三个卡头，整行始终可见。卡头保留 ▾ / ▸、选中蓝底白字和 2px 蓝色描边、未选中 faint 底色和普通描边；收起卡头四角圆角，选中卡头只圆上角以便连接下方内容。只有当前 `Mode` 的专属选项渲染在卡头行下方的全宽边框 Frame 内；Frame 使用 `mode_card_fill` + 蓝色选中描边，内边距 10px，收起模式不创建任何选项 Frame / 控件。`ModeCardLayout.rect` 现在记录卡头矩形，仍记录唯一的 `content_rect`，所以唯一展开语义和真实 egui 点击流程保持不变；点击未选中卡头仍返回新模式并走现有 `requested_mode()` / `ModeSwitched` 流程，点击已展开卡头被过滤为保持展开。新增几何测试断言三卡头同行同高且左右相邻、选中内容框在卡头行下方且横向覆盖整行；原有三种唯一展开和卡头点击切换测试继续通过。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -269,10 +275,10 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
-- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 再改为手风琴式；三卡纵向间距、收起 / 展开切换、箭头位置、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
+- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 改为手风琴式，G34 再把三卡头更正为同行横排；三等分列宽、卡头到选项框衔接、收起 / 展开切换、箭头位置、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
-- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G33 展开卡头白色文字和收起卡头箭头可读性。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G34 横排展开卡头白色文字、收起卡头箭头可读性和窄窗口下的卡头文字截断表现。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
