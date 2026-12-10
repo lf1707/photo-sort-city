@@ -126,3 +126,14 @@ git push origin vX.Y.Z      # 等 release 工作流全绿
 ## Post-Release Record
 
 (尚无发布)
+
+## Post-Release Record
+
+### v0.1.0(2026-12-10,by Claude)
+
+- Tag `v0.1.0` → commit `c1d18d2`(dev 81d1960 + CI 钉版修复,fast-forward main)。
+- Release:https://github.com/lf1707/photo-sort-city/releases/tag/v0.1.0
+- 产物:macOS arm64/x86_64、Windows x86_64、Linux x86_64 + SHA256SUMS(共 5 份)。
+- main/tag CI 全绿;release run 全绿。
+- 交付过程:27 轮 Codex 开发(27 次 Claude 审查循环),用户验收发现的每个问题均闭环。
+- 已知边界:未签名(macOS 首次打开需右键;Windows SmartScreen 提示);天地图明文 HTTP;Windows 只读源不自动强制复制;macOS x86_64 构建为转译验证(Intel 机器未实测)。
