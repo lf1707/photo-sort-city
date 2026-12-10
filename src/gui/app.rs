@@ -16,6 +16,7 @@ enum Mode {
 }
 
 const DIRECTORY_SIDE_BY_SIDE_MIN_WIDTH: f32 = 700.0;
+const MODE_CARD_HEADER_OVERLAP_FRACTION: f32 = 0.30;
 
 #[derive(Clone, Debug, PartialEq)]
 struct UiArchiveOptions {
@@ -1824,7 +1825,12 @@ fn group_frame<R>(
         })
 }
 
-fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
+fn mode_card_header(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    selected: bool,
+    label: &'static str,
+) -> egui::Response {
     let visuals = ui.visuals();
     let size = mode_card_header_size(ui, selected, label);
     let fill = theme::mode_card_header_fill(visuals, selected);
@@ -1844,7 +1850,8 @@ fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> e
     } else {
         egui::CornerRadius::same(10)
     };
-    ui.add(
+    ui.place(
+        rect,
         egui::Button::selectable(
             selected,
             egui::RichText::new(format!("{indicator} {label}"))
@@ -1876,6 +1883,32 @@ fn mode_card_header_size(ui: &egui::Ui, selected: bool, label: &'static str) -> 
     egui::vec2(text_width + ui.spacing().button_padding.x * 2.0, 34.0)
 }
 
+fn mode_card_header_rects(ui: &egui::Ui, selected_mode: Mode) -> Vec<egui::Rect> {
+    let top_left = ui.cursor().left_top();
+    let mut left = top_left.x;
+    let mut rects = Vec::with_capacity(mode_cards().len());
+    for (mode, label) in mode_cards() {
+        let size = mode_card_header_size(ui, selected_mode == mode, label);
+        let rect = egui::Rect::from_min_size(egui::pos2(left, top_left.y), size);
+        rects.push(rect);
+        left = rect.left() + rect.width() * (1.0 - MODE_CARD_HEADER_OVERLAP_FRACTION);
+    }
+    rects
+}
+
+fn mode_card_paint_order(selected_mode: Mode) -> Vec<usize> {
+    let mut paint_order: Vec<_> = (0..mode_cards().len())
+        .filter(|index| mode_cards()[*index].0 != selected_mode)
+        .collect();
+    paint_order.push(
+        mode_cards()
+            .iter()
+            .position(|(mode, _)| *mode == selected_mode)
+            .expect("selected mode card must be rendered"),
+    );
+    paint_order
+}
+
 fn settings_mode_cards(
     ui: &mut egui::Ui,
     selected_mode: Mode,
@@ -1884,22 +1917,30 @@ fn settings_mode_cards(
 ) -> (Option<Mode>, Vec<ModeCardLayout>) {
     let mut clicked_mode = None;
     let mut card_layouts = Vec::new();
+    let header_rects = mode_card_header_rects(ui, selected_mode);
+    let header_row = header_rects
+        .iter()
+        .copied()
+        .reduce(|all, rect| all.union(rect))
+        .expect("three mode cards must be rendered");
 
     ui.style_mut().spacing.item_spacing.y = 0.0;
-    ui.horizontal(|headers| {
-        for (mode, label) in mode_cards() {
-            let selected = selected_mode == mode;
-            let response = mode_card_header(headers, selected, label);
-            card_layouts.push(ModeCardLayout {
-                mode,
-                rect: response.rect,
-                content_rect: None,
-            });
-            if response.clicked() {
-                clicked_mode = Some(mode);
-            }
+    ui.advance_cursor_after_rect(header_row);
+    for ((mode, _), rect) in mode_cards().into_iter().zip(header_rects.clone()) {
+        card_layouts.push(ModeCardLayout {
+            mode,
+            rect,
+            content_rect: None,
+        });
+    }
+    for index in mode_card_paint_order(selected_mode) {
+        let (mode, label) = mode_cards()[index];
+        let selected = selected_mode == mode;
+        let response = mode_card_header(ui, header_rects[index], selected, label);
+        if response.clicked() {
+            clicked_mode = Some(mode);
         }
-    });
+    }
 
     let content_rect = egui::Frame::new()
         .fill(theme::mode_card_fill(ui.visuals()))
@@ -2175,7 +2216,7 @@ mod tests {
         assert_eq!(layouts.len(), 3);
         for (index, (layout, (mode, _))) in layouts.iter().zip(mode_cards()).enumerate() {
             assert_eq!(layout.mode, mode);
-            assert!(layout.rect.width() > expected_widths[index]);
+            assert!((layout.rect.width() - expected_widths[index]).abs() < 0.01);
             assert!(layout.rect.width() < 800.0 / 3.0);
         }
         let widths: Vec<_> = layouts.iter().map(|layout| layout.rect.width()).collect();
@@ -2187,7 +2228,10 @@ mod tests {
             let (left, right) = (&pair[0], &pair[1]);
             assert_eq!(left.rect.top(), right.rect.top());
             assert_eq!(left.rect.height(), right.rect.height());
-            assert!(left.rect.right() < right.rect.left());
+            let overlap = left.rect.right() - right.rect.left();
+            let expected_overlap = left.rect.width() * MODE_CARD_HEADER_OVERLAP_FRACTION;
+            assert!(overlap > 0.0);
+            assert!((overlap - expected_overlap).abs() < 0.1);
         }
         assert_only_selected_card_is_expanded(Mode::Dedup, &layouts);
         let header_row = layouts
@@ -2199,6 +2243,17 @@ mod tests {
         assert!(content.top() >= header_row.bottom());
         assert!(content.left() <= header_row.left());
         assert!(content.right() >= header_row.right());
+    }
+
+    #[test]
+    fn selected_mode_card_paints_last_even_when_first() {
+        assert_eq!(
+            mode_card_paint_order(Mode::Archive),
+            [1, 2, 0],
+            "later cards paint first so the selected first card can overlap them"
+        );
+        assert_eq!(mode_card_paint_order(Mode::Dedup), [0, 2, 1]);
+        assert_eq!(mode_card_paint_order(Mode::DtPrep), [0, 1, 2]);
     }
 
     #[test]
@@ -2465,54 +2520,70 @@ mod tests {
             [Mode::Archive, Mode::Dedup, Mode::DtPrep]
         );
         assert_only_selected_card_is_expanded(Mode::Archive, &card_layouts);
-        let dedup_header = card_layouts[1].rect;
-        let click_position = egui::pos2(dedup_header.center().x, dedup_header.top() + 17.0);
-        let click_input = egui::RawInput {
-            screen_rect: Some(screen_rect),
-            events: vec![
-                egui::Event::PointerButton {
-                    pos: click_position,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-                egui::Event::PointerButton {
-                    pos: click_position,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-            ..egui::RawInput::default()
-        };
-        let click_output = context.run_ui(click_input.clone(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                let (clicked, layouts) =
-                    settings_mode_cards(ui, Mode::Archive, &mut options, false);
-                clicked_mode = clicked;
-                assert_eq!(
-                    layouts.iter().map(|layout| layout.mode).collect::<Vec<_>>(),
-                    [Mode::Archive, Mode::Dedup, Mode::DtPrep]
-                );
-                assert_only_selected_card_is_expanded(Mode::Archive, &layouts);
-            });
-        });
-        click_output.drop_without_applying_deltas();
 
+        let mut clicked_at =
+            |position: egui::Pos2, selected_mode: Mode| -> (Option<Mode>, Vec<ModeCardLayout>) {
+                let mut clicked_mode = None;
+                let mut layouts = Vec::new();
+                let click_input = egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events: vec![
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ],
+                    ..egui::RawInput::default()
+                };
+                let click_output = context.run_ui(click_input, |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        let (clicked, rendered_layouts) =
+                            settings_mode_cards(ui, selected_mode, &mut options, false);
+                        clicked_mode = clicked;
+                        layouts = rendered_layouts;
+                    });
+                });
+                click_output.drop_without_applying_deltas();
+                (clicked_mode, layouts)
+            };
+
+        let archive_header = card_layouts[0].rect;
+        let dedup_header = card_layouts[1].rect;
+        let dt_prep_left = card_layouts[2].rect.left();
+        let selected_top_position =
+            egui::pos2((archive_header.right() + dedup_header.left()) / 2.0, 25.0);
+        let hidden_dedup_position = egui::pos2((dedup_header.right() + dt_prep_left) / 2.0, 25.0);
+        let visible_dedup_position = egui::pos2(dedup_header.center().x, 25.0);
+
+        assert_eq!(
+            clicked_at(selected_top_position, Mode::Archive).0,
+            Some(Mode::Archive)
+        );
+        assert_eq!(
+            clicked_at(hidden_dedup_position, Mode::Archive).0,
+            Some(Mode::DtPrep)
+        );
+        let (clicked_mode, _) = clicked_at(visible_dedup_position, Mode::Archive);
         assert_eq!(clicked_mode, Some(Mode::Dedup));
+
         assert_eq!(
             requested_mode(clicked_mode, Mode::Archive),
             Some(Mode::Dedup)
         );
         let switched_mode = requested_mode(clicked_mode, Mode::Archive).unwrap();
-        let mut switched_layouts = Vec::new();
-        let switched_output = context.run_ui(click_input.clone(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                let (_, layouts) = settings_mode_cards(ui, switched_mode, &mut options, false);
-                switched_layouts = layouts;
-            });
-        });
-        switched_output.drop_without_applying_deltas();
+        let switched_layouts = {
+            let (_, layouts) = clicked_at(visible_dedup_position, switched_mode);
+            assert_eq!(layouts.len(), 3);
+            layouts
+        };
 
         assert_eq!(
             switched_layouts
