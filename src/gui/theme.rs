@@ -41,11 +41,37 @@ pub fn primary_button_text() -> eframe::egui::Color32 {
     eframe::egui::Color32::WHITE
 }
 
-pub fn tab_text(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Color32 {
+pub fn mode_card_header_text(
+    visuals: &eframe::egui::Visuals,
+    selected: bool,
+) -> eframe::egui::Color32 {
     if selected {
-        app_title_text(visuals)
+        primary_button_text()
     } else {
-        field_label_text(visuals)
+        group_heading_text(visuals)
+    }
+}
+
+pub fn mode_card_fill(visuals: &eframe::egui::Visuals) -> eframe::egui::Color32 {
+    visuals.window_fill
+}
+
+pub fn mode_card_header_fill(
+    visuals: &eframe::egui::Visuals,
+    selected: bool,
+) -> eframe::egui::Color32 {
+    if selected {
+        primary_button_fill(visuals)
+    } else {
+        visuals.faint_bg_color
+    }
+}
+
+pub fn mode_card_stroke(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Stroke {
+    if selected {
+        eframe::egui::Stroke::new(2.0, primary_button_fill(visuals))
+    } else {
+        frame_stroke(visuals)
     }
 }
 
@@ -176,10 +202,13 @@ mod tests {
 
         assert_eq!(primary_button_text(), eframe::egui::Color32::WHITE);
         assert_eq!(
-            tab_text(&light, false),
+            mode_card_header_text(&light, false),
             eframe::egui::Color32::from_rgb(51, 65, 85)
         );
-        assert_eq!(tab_text(&light, true), app_title_text(&light));
+        assert_eq!(
+            mode_card_header_text(&light, true),
+            eframe::egui::Color32::WHITE
+        );
         assert_eq!(
             group_heading_text(&light),
             eframe::egui::Color32::from_rgb(51, 65, 85)
@@ -202,8 +231,14 @@ mod tests {
             eframe::egui::Color32::from_rgb(37, 99, 235)
         );
 
-        assert_eq!(tab_text(&dark, false), dark.strong_text_color());
-        assert_eq!(tab_text(&dark, true), app_title_text(&dark));
+        assert_eq!(
+            mode_card_header_text(&dark, false),
+            dark.strong_text_color()
+        );
+        assert_eq!(
+            mode_card_header_text(&dark, true),
+            eframe::egui::Color32::WHITE
+        );
         assert_eq!(group_heading_text(&dark), dark.strong_text_color());
         assert_eq!(field_label_text(&dark), dark.strong_text_color());
         assert_eq!(app_title_text(&dark), dark.strong_text_color());

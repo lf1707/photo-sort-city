@@ -30,6 +30,12 @@ struct UiArchiveOptions {
     converter: PathBuf,
 }
 
+impl Default for UiArchiveOptions {
+    fn default() -> Self {
+        Self::from(&config::ArchiveSettings::default())
+    }
+}
+
 impl From<&config::ArchiveSettings> for UiArchiveOptions {
     fn from(settings: &config::ArchiveSettings) -> Self {
         Self {
@@ -77,30 +83,15 @@ fn archive_prep_dt(mode: Mode, options: &UiArchiveOptions) -> bool {
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TabRenderState {
-    Archive {
-        directories: &'static [&'static str],
-        options: &'static [&'static str],
-    },
-    Dedup {
-        directories: &'static [&'static str],
-        options: &'static [&'static str],
-    },
-    DtPrep {
-        directories: &'static [&'static str],
-        options: &'static [&'static str],
-    },
+struct ModeCardContent {
+    options: &'static [&'static str],
 }
 
 #[cfg(test)]
-fn tab_render_state(mode: Mode) -> TabRenderState {
-    const ARCHIVE_DIRECTORIES: &[&str] =
-        &[strings::GUI_SOURCE_DIRECTORY, strings::GUI_TARGET_DIRECTORY];
-    const SHARED_DIRECTORY: &[&str] = &[strings::GUI_DIRECTORY];
-    match mode {
-        Mode::Archive => TabRenderState::Archive {
-            directories: ARCHIVE_DIRECTORIES,
-            options: &[
+fn mode_card_content(mode: Mode) -> ModeCardContent {
+    ModeCardContent {
+        options: match mode {
+            Mode::Archive => &[
                 strings::GUI_OPTION_COPY,
                 strings::GUI_OPTION_INFER_CITY,
                 strings::GUI_OPTION_INFER_HOURS,
@@ -109,18 +100,12 @@ fn tab_render_state(mode: Mode) -> TabRenderState {
                 strings::GUI_OPTION_SIDECARS,
                 strings::GUI_OPTION_DTPREP_AFTER_ARCHIVE,
             ],
-        },
-        Mode::Dedup => TabRenderState::Dedup {
-            directories: SHARED_DIRECTORY,
-            options: &[
-                strings::GUI_OPTION_OFFLINE,
+            Mode::Dedup => &[
                 strings::GUI_OPTION_INFER_CITY,
                 strings::GUI_OPTION_INFER_HOURS,
+                strings::GUI_OPTION_OFFLINE,
             ],
-        },
-        Mode::DtPrep => TabRenderState::DtPrep {
-            directories: SHARED_DIRECTORY,
-            options: &[
+            Mode::DtPrep => &[
                 strings::GUI_OPTION_DTPREP_MODE,
                 strings::GUI_OPTION_CONVERTER,
             ],
@@ -151,7 +136,7 @@ fn scan_inputs_ready(mode: Mode, source: &str, target: &str) -> bool {
     scan_input_error(mode, source, target).is_none()
 }
 
-fn settings_tabs() -> [(Mode, &'static str); 3] {
+fn mode_cards() -> [(Mode, &'static str); 3] {
     [
         (Mode::Archive, strings::GUI_MODE_ARCHIVE),
         (Mode::Dedup, strings::GUI_MODE_DEDUP),
@@ -1471,20 +1456,13 @@ impl eframe::App for App {
                             .color(theme::group_heading_text(ui.visuals())),
                     );
                     ui.add_space(4.0);
-                    let (tab_clicked, _) =
-                        settings_tabbed_frame(ui, self.mode, |ui| match self.mode {
-                            Mode::Archive => {
-                                let forced = source_forces_copy(&self.source);
-                                archive_options(ui, &mut self.options, forced);
-                            }
-                            Mode::Dedup => {
-                                dedup_options(ui, &mut self.options);
-                            }
-                            Mode::DtPrep => {
-                                dt_prep_options(ui, &mut self.options);
-                            }
-                        });
-                    if let Some(mode) = tab_clicked {
+                    let (card_clicked, _) = settings_mode_cards(
+                        ui,
+                        self.mode,
+                        &mut self.options,
+                        source_forces_copy(&self.source),
+                    );
+                    if let Some(mode) = card_clicked {
                         clicked_mode = Some(mode);
                     }
                 });
@@ -1871,120 +1849,87 @@ fn group_frame<R>(
         })
 }
 
-fn settings_tab_fill(visuals: &eframe::egui::Visuals, selected: bool) -> eframe::egui::Color32 {
-    if selected {
-        visuals.window_fill
-    } else {
-        visuals.faint_bg_color
-    }
-}
-
-fn settings_tab_stroke(visuals: &eframe::egui::Visuals, selected: bool) -> egui::Stroke {
-    if selected {
+fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
+    let visuals = ui.visuals();
+    let fill = theme::mode_card_header_fill(visuals, selected);
+    let stroke = if selected {
         egui::Stroke::NONE
     } else {
-        theme::frame_stroke(visuals)
-    }
-}
-
-fn settings_tab_corner_radius(selected_index: usize) -> egui::CornerRadius {
-    match selected_index {
-        0 => egui::CornerRadius {
-            nw: 9,
-            ne: 0,
-            sw: 0,
-            se: 0,
-        },
-        2 => egui::CornerRadius {
-            nw: 0,
-            ne: 9,
-            sw: 0,
-            se: 0,
-        },
-        _ => egui::CornerRadius::ZERO,
-    }
-}
-
-fn mode_tab(
-    ui: &mut egui::Ui,
-    selected: bool,
-    tab_index: usize,
-    label: &'static str,
-    width: f32,
-) -> egui::Response {
-    let visuals = ui.visuals();
-    let fill = settings_tab_fill(visuals, selected);
-    let stroke = settings_tab_stroke(visuals, selected);
-    let text_color = theme::tab_text(visuals, selected);
+        theme::mode_card_stroke(visuals, false)
+    };
     ui.add(
         egui::Button::selectable(
             selected,
-            egui::RichText::new(label).strong().color(text_color),
+            egui::RichText::new(label)
+                .strong()
+                .color(theme::mode_card_header_text(visuals, selected)),
         )
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(settings_tab_corner_radius(tab_index))
-        .min_size(egui::vec2(width, 32.0)),
+        .corner_radius(egui::CornerRadius {
+            nw: 9,
+            ne: 9,
+            sw: 0,
+            se: 0,
+        })
+        .min_size(egui::vec2(ui.available_width(), 34.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn mode_tab_bar(ui: &mut egui::Ui, selected_mode: Mode) -> (Option<Mode>, Vec<(Mode, egui::Rect)>) {
-    let mut clicked_mode = None;
-    let mut tab_rects = Vec::new();
-    let tabs = settings_tabs();
-    ui.columns(3, |columns| {
-        for ((index, (mode, label)), column) in tabs.into_iter().enumerate().zip(columns) {
-            let width = column.available_width();
-            let response = mode_tab(column, selected_mode == mode, index, label, width);
-            tab_rects.push((mode, response.rect));
-            if response.clicked() {
-                clicked_mode = Some(mode);
-            }
-        }
-    });
-    (clicked_mode, tab_rects)
-}
-
-fn settings_tabbed_frame<R>(
+fn mode_card<R>(
     ui: &mut egui::Ui,
     selected_mode: Mode,
+    mode: Mode,
+    label: &'static str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> (Option<Mode>, egui::InnerResponse<R>) {
-    let content_fill = ui.visuals().window_fill;
-    let border = theme::frame_stroke(ui.visuals());
-    let (clicked_mode, tab_rects, tab_bar_bottom) = egui::Frame::new()
-        .fill(content_fill)
-        .stroke(border)
+) -> (bool, egui::Rect) {
+    let selected = selected_mode == mode;
+    let visuals = ui.visuals();
+    let card_fill = theme::mode_card_fill(visuals);
+    let card_stroke = theme::mode_card_stroke(visuals, selected);
+    let content_fill = theme::mode_card_fill(visuals);
+    let mut header_clicked = false;
+    let response = egui::Frame::new()
+        .fill(card_fill)
+        .stroke(card_stroke)
         .corner_radius(egui::CornerRadius::same(10))
+        .outer_margin(0.0)
         .inner_margin(0.0)
         .show(ui, |ui| {
             ui.style_mut().spacing.item_spacing.x = 0.0;
             ui.style_mut().spacing.item_spacing.y = 0.0;
-            let (clicked_mode, tab_rects) = mode_tab_bar(ui, selected_mode);
-            (clicked_mode, tab_rects, ui.min_rect().bottom())
+            header_clicked = mode_card_header(ui, selected, label).clicked();
+            egui::Frame::new()
+                .fill(content_fill)
+                .inner_margin(10.0)
+                .show(ui, add_contents);
         })
-        .inner;
+        .response;
+    (header_clicked, response.rect)
+}
 
-    let content = egui::Frame::new()
-        .fill(content_fill)
-        .inner_margin(10.0)
-        .show(ui, add_contents);
-
-    for (mode, rect) in tab_rects {
-        if mode == selected_mode {
-            continue;
+fn settings_mode_cards(
+    ui: &mut egui::Ui,
+    selected_mode: Mode,
+    options: &mut UiArchiveOptions,
+    archive_copy_forced: bool,
+) -> (Option<Mode>, Vec<(Mode, egui::Rect)>) {
+    let mut clicked_mode = None;
+    let mut card_rects = Vec::new();
+    for (mode, label) in mode_cards() {
+        let (clicked, rect) = mode_card(ui, selected_mode, mode, label, |ui| match mode {
+            Mode::Archive => archive_options(ui, options, archive_copy_forced),
+            Mode::Dedup => dedup_options(ui, options),
+            Mode::DtPrep => dt_prep_options(ui, options),
+        });
+        card_rects.push((mode, rect));
+        if clicked {
+            clicked_mode = Some(mode);
         }
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.left(), tab_bar_bottom),
-                egui::pos2(rect.right(), tab_bar_bottom),
-            ],
-            border,
-        );
+        ui.add_space(10.0);
     }
-
-    (clicked_mode, content)
+    (clicked_mode, card_rects)
 }
 
 fn archive_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions, forced: bool) {
@@ -2150,17 +2095,21 @@ mod tests {
     }
 
     #[test]
-    fn selected_settings_tab_matches_tabbed_content_fill_and_has_no_bottom_edge() {
+    fn selected_mode_card_uses_blue_header_and_highlighted_border() {
         for visuals in [theme::light_visuals(), theme::dark_visuals()] {
-            let selected_fill = settings_tab_fill(&visuals, true);
-            let unselected_fill = settings_tab_fill(&visuals, false);
-            let selected_stroke = settings_tab_stroke(&visuals, true);
-            let unselected_stroke = settings_tab_stroke(&visuals, false);
+            let selected_header_fill = theme::mode_card_header_fill(&visuals, true);
+            let unselected_header_fill = theme::mode_card_header_fill(&visuals, false);
+            let selected_header_text = theme::mode_card_header_text(&visuals, true);
+            let unselected_header_text = theme::mode_card_header_text(&visuals, false);
+            let selected_stroke = theme::mode_card_stroke(&visuals, true);
+            let unselected_stroke = theme::mode_card_stroke(&visuals, false);
 
-            assert_eq!(selected_fill, visuals.window_fill);
-            assert_eq!(unselected_fill, visuals.faint_bg_color);
-            assert_ne!(selected_fill, unselected_fill);
-            assert_eq!(selected_stroke, egui::Stroke::NONE);
+            assert_eq!(selected_header_fill, theme::primary_button_fill(&visuals));
+            assert_eq!(unselected_header_fill, visuals.faint_bg_color);
+            assert_eq!(selected_header_text, egui::Color32::WHITE);
+            assert_eq!(unselected_header_text, theme::group_heading_text(&visuals));
+            assert_eq!(selected_stroke.color, theme::primary_button_fill(&visuals));
+            assert!(selected_stroke.width > unselected_stroke.width);
             assert_eq!(unselected_stroke, theme::frame_stroke(&visuals));
         }
     }
@@ -2324,72 +2273,33 @@ mod tests {
     }
 
     #[test]
-    fn tab_click_switches_content_and_current_mode_only() {
-        for (clicked, expected) in [
-            (Mode::Archive, tab_render_state(Mode::Archive)),
-            (Mode::Dedup, tab_render_state(Mode::Dedup)),
-            (Mode::DtPrep, tab_render_state(Mode::DtPrep)),
-        ] {
-            let mut machine = planned_machine(2);
-            let previous = if clicked == Mode::Archive {
-                Mode::Dedup
-            } else {
-                Mode::Archive
-            };
-            let requested = requested_mode(Some(clicked), previous);
-            assert_eq!(requested, Some(clicked));
-            assert!(machine.handle(UiEvent::ModeSwitched));
-            assert_eq!(machine.state(), &UiState::Idle);
-            assert_eq!(
-                tab_render_state(requested.expect("click selects a mode")),
-                expected
-            );
-        }
+    fn mode_cards_render_their_own_options_without_other_card_content() {
+        assert_eq!(
+            mode_cards(),
+            [
+                (Mode::Archive, strings::GUI_MODE_ARCHIVE),
+                (Mode::Dedup, strings::GUI_MODE_DEDUP),
+                (Mode::DtPrep, strings::GUI_MODE_DTPREP),
+            ]
+        );
 
-        assert_eq!(requested_mode(Some(Mode::Archive), Mode::Archive), None);
+        let archive = mode_card_content(Mode::Archive);
+        assert!(archive.options.contains(&strings::GUI_OPTION_COPY));
+        assert!(archive.options.contains(&strings::GUI_OPTION_MTIME));
+        assert!(archive.options.contains(&strings::GUI_OPTION_SIDECARS));
+        assert!(!archive.options.contains(&strings::GUI_OPTION_CONVERTER));
 
-        match tab_render_state(Mode::Archive) {
-            TabRenderState::Archive {
-                directories,
-                options,
-            } => {
-                assert_eq!(
-                    directories,
-                    [strings::GUI_SOURCE_DIRECTORY, strings::GUI_TARGET_DIRECTORY]
-                );
-                assert!(options.contains(&strings::GUI_OPTION_COPY));
-                assert!(!options.contains(&strings::GUI_OPTION_CONVERTER));
-            }
-            _ => panic!("archive click must render archive fields"),
-        }
+        let dedup = mode_card_content(Mode::Dedup);
+        assert!(dedup.options.contains(&strings::GUI_OPTION_INFER_CITY));
+        assert!(dedup.options.contains(&strings::GUI_OPTION_OFFLINE));
+        assert!(!dedup.options.contains(&strings::GUI_OPTION_COPY));
+        assert!(!dedup.options.contains(&strings::GUI_OPTION_CONVERTER));
 
-        match tab_render_state(Mode::Dedup) {
-            TabRenderState::Dedup {
-                directories,
-                options,
-            } => {
-                assert_eq!(directories, [strings::GUI_DIRECTORY]);
-                assert!(options.contains(&strings::GUI_OPTION_INFER_CITY));
-                assert!(!options.contains(&strings::GUI_OPTION_COPY));
-                assert!(!options.contains(&strings::GUI_OPTION_CONVERTER));
-            }
-            _ => panic!("dedup click must render dedup fields"),
-        }
-
-        match tab_render_state(Mode::DtPrep) {
-            TabRenderState::DtPrep {
-                directories,
-                options,
-            } => {
-                assert_eq!(directories, [strings::GUI_DIRECTORY]);
-                assert!(options.contains(&strings::GUI_OPTION_DTPREP_MODE));
-                assert!(options.contains(&strings::GUI_OPTION_CONVERTER));
-                assert!(!options.contains(&strings::GUI_OPTION_COPY));
-            }
-            _ => panic!("dt-prep click must render dt-prep fields"),
-        }
+        let dt_prep = mode_card_content(Mode::DtPrep);
+        assert!(dt_prep.options.contains(&strings::GUI_OPTION_DTPREP_MODE));
+        assert!(dt_prep.options.contains(&strings::GUI_OPTION_CONVERTER));
+        assert!(!dt_prep.options.contains(&strings::GUI_OPTION_COPY));
     }
-
     fn executing_machine() -> GuiStateMachine {
         let mut machine = planned_machine(3);
         assert!(machine.handle(UiEvent::ConfirmRequested));
@@ -2455,59 +2365,72 @@ mod tests {
     }
 
     #[test]
-    fn settings_tab_click_switches_mode_and_workspace_shape() {
+    fn mode_card_header_click_switches_mode_and_keeps_cards_rendered() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut options = UiArchiveOptions::default();
+        let mut clicked_mode = None;
+        let mut card_rects = Vec::new();
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
+        let initial_input = egui::RawInput {
+            screen_rect: Some(screen_rect),
+            ..egui::RawInput::default()
+        };
+        let initial_output = context.run_ui(initial_input, |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                let (clicked, rects) = settings_mode_cards(ui, Mode::Archive, &mut options, false);
+                clicked_mode = clicked;
+                card_rects = rects;
+            });
+        });
+        initial_output.drop_without_applying_deltas();
+
+        assert_eq!(clicked_mode, None);
         assert_eq!(
-            settings_tabs(),
-            [
-                (Mode::Archive, strings::GUI_MODE_ARCHIVE),
-                (Mode::Dedup, strings::GUI_MODE_DEDUP),
-                (Mode::DtPrep, strings::GUI_MODE_DTPREP),
-            ]
+            card_rects.iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+            [Mode::Archive, Mode::Dedup, Mode::DtPrep]
         );
+        let (_, dedup_header) = card_rects[1];
+        let click_position = egui::pos2(dedup_header.center().x, dedup_header.top() + 17.0);
+        let click_input = egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: click_position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: click_position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        let click_output = context.run_ui(click_input, |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                let (clicked, rects) = settings_mode_cards(ui, Mode::Archive, &mut options, false);
+                clicked_mode = clicked;
+                assert_eq!(
+                    rects.iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+                    [Mode::Archive, Mode::Dedup, Mode::DtPrep]
+                );
+            });
+        });
+        click_output.drop_without_applying_deltas();
 
-        for clicked in [Mode::Archive, Mode::Dedup, Mode::DtPrep] {
-            let mut machine = planned_machine(2);
-            let previous = if clicked == Mode::Archive {
-                Mode::Dedup
-            } else {
-                Mode::Archive
-            };
-            let requested = requested_mode(Some(clicked), previous);
-            assert_eq!(requested, Some(clicked));
-            assert!(machine.handle(UiEvent::ModeSwitched));
-            assert_eq!(machine.state(), &UiState::Idle);
-            match requested
-                .map(tab_render_state)
-                .expect("settings tab click selects a mode")
-            {
-                TabRenderState::Archive {
-                    directories,
-                    options,
-                } => {
-                    assert_eq!(
-                        directories,
-                        [strings::GUI_SOURCE_DIRECTORY, strings::GUI_TARGET_DIRECTORY]
-                    );
-                    assert!(options.contains(&strings::GUI_OPTION_COPY));
-                }
-                TabRenderState::Dedup {
-                    directories,
-                    options,
-                } => {
-                    assert_eq!(directories, [strings::GUI_DIRECTORY]);
-                    assert!(options.contains(&strings::GUI_OPTION_OFFLINE));
-                }
-                TabRenderState::DtPrep {
-                    directories,
-                    options,
-                } => {
-                    assert_eq!(directories, [strings::GUI_DIRECTORY]);
-                    assert!(options.contains(&strings::GUI_OPTION_DTPREP_MODE));
-                }
-            }
-        }
-
-        assert_eq!(requested_mode(Some(Mode::Archive), Mode::Archive), None);
+        assert_eq!(clicked_mode, Some(Mode::Dedup));
+        assert_eq!(
+            requested_mode(clicked_mode, Mode::Archive),
+            Some(Mode::Dedup)
+        );
+        let mut machine = planned_machine(2);
+        assert!(machine.handle(UiEvent::ModeSwitched));
+        assert_eq!(machine.state(), &UiState::Idle);
+        assert_eq!(requested_mode(Some(Mode::Dedup), Mode::Dedup), None);
     }
 
     #[test]
