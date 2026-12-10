@@ -81,38 +81,6 @@ fn archive_prep_dt(mode: Mode, options: &UiArchiveOptions) -> bool {
     mode == Mode::Archive && options.dt_prep
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ModeCardContent {
-    options: &'static [&'static str],
-}
-
-#[cfg(test)]
-fn mode_card_content(mode: Mode) -> ModeCardContent {
-    ModeCardContent {
-        options: match mode {
-            Mode::Archive => &[
-                strings::GUI_OPTION_COPY,
-                strings::GUI_OPTION_INFER_CITY,
-                strings::GUI_OPTION_INFER_HOURS,
-                strings::GUI_OPTION_MTIME,
-                strings::GUI_OPTION_OFFLINE,
-                strings::GUI_OPTION_SIDECARS,
-                strings::GUI_OPTION_DTPREP_AFTER_ARCHIVE,
-            ],
-            Mode::Dedup => &[
-                strings::GUI_OPTION_INFER_CITY,
-                strings::GUI_OPTION_INFER_HOURS,
-                strings::GUI_OPTION_OFFLINE,
-            ],
-            Mode::DtPrep => &[
-                strings::GUI_OPTION_DTPREP_MODE,
-                strings::GUI_OPTION_CONVERTER,
-            ],
-        },
-    }
-}
-
 fn requested_mode(clicked: Option<Mode>, previous: Mode) -> Option<Mode> {
     clicked.filter(|mode| *mode != previous)
 }
@@ -134,6 +102,13 @@ fn scan_input_error(mode: Mode, source: &str, target: &str) -> Option<&'static s
 
 fn scan_inputs_ready(mode: Mode, source: &str, target: &str) -> bool {
     scan_input_error(mode, source, target).is_none()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ModeCardLayout {
+    mode: Mode,
+    rect: egui::Rect,
+    content_rect: Option<egui::Rect>,
 }
 
 fn mode_cards() -> [(Mode, &'static str); 3] {
@@ -1852,6 +1827,11 @@ fn group_frame<R>(
 fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> egui::Response {
     let visuals = ui.visuals();
     let fill = theme::mode_card_header_fill(visuals, selected);
+    let indicator = if selected {
+        strings::GUI_MODE_CARD_EXPANDED_INDICATOR
+    } else {
+        strings::GUI_MODE_CARD_COLLAPSED_INDICATOR
+    };
     let stroke = if selected {
         egui::Stroke::NONE
     } else {
@@ -1860,7 +1840,7 @@ fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> e
     ui.add(
         egui::Button::selectable(
             selected,
-            egui::RichText::new(label)
+            egui::RichText::new(format!("{indicator} {label}"))
                 .strong()
                 .color(theme::mode_card_header_text(visuals, selected)),
         )
@@ -1883,13 +1863,14 @@ fn mode_card<R>(
     mode: Mode,
     label: &'static str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> (bool, egui::Rect) {
+) -> (bool, ModeCardLayout) {
     let selected = selected_mode == mode;
     let visuals = ui.visuals();
     let card_fill = theme::mode_card_fill(visuals);
     let card_stroke = theme::mode_card_stroke(visuals, selected);
     let content_fill = theme::mode_card_fill(visuals);
     let mut header_clicked = false;
+    let mut content_rect = None;
     let response = egui::Frame::new()
         .fill(card_fill)
         .stroke(card_stroke)
@@ -1900,13 +1881,26 @@ fn mode_card<R>(
             ui.style_mut().spacing.item_spacing.x = 0.0;
             ui.style_mut().spacing.item_spacing.y = 0.0;
             header_clicked = mode_card_header(ui, selected, label).clicked();
-            egui::Frame::new()
-                .fill(content_fill)
-                .inner_margin(10.0)
-                .show(ui, add_contents);
+            if selected {
+                content_rect = Some(
+                    egui::Frame::new()
+                        .fill(content_fill)
+                        .inner_margin(10.0)
+                        .show(ui, add_contents)
+                        .response
+                        .rect,
+                );
+            }
         })
         .response;
-    (header_clicked, response.rect)
+    (
+        header_clicked,
+        ModeCardLayout {
+            mode,
+            rect: response.rect,
+            content_rect,
+        },
+    )
 }
 
 fn settings_mode_cards(
@@ -1914,22 +1908,22 @@ fn settings_mode_cards(
     selected_mode: Mode,
     options: &mut UiArchiveOptions,
     archive_copy_forced: bool,
-) -> (Option<Mode>, Vec<(Mode, egui::Rect)>) {
+) -> (Option<Mode>, Vec<ModeCardLayout>) {
     let mut clicked_mode = None;
-    let mut card_rects = Vec::new();
+    let mut card_layouts = Vec::new();
     for (mode, label) in mode_cards() {
-        let (clicked, rect) = mode_card(ui, selected_mode, mode, label, |ui| match mode {
+        let (clicked, layout) = mode_card(ui, selected_mode, mode, label, |ui| match mode {
             Mode::Archive => archive_options(ui, options, archive_copy_forced),
             Mode::Dedup => dedup_options(ui, options),
             Mode::DtPrep => dt_prep_options(ui, options),
         });
-        card_rects.push((mode, rect));
+        card_layouts.push(layout);
         if clicked {
             clicked_mode = Some(mode);
         }
         ui.add_space(10.0);
     }
-    (clicked_mode, card_rects)
+    (clicked_mode, card_layouts)
 }
 
 fn archive_options(ui: &mut egui::Ui, options: &mut UiArchiveOptions, forced: bool) {
@@ -2115,6 +2109,35 @@ mod tests {
     }
 
     #[test]
+    fn mode_cards_expand_only_selected_mode_without_collapsed_options() {
+        for selected_mode in [Mode::Archive, Mode::Dedup, Mode::DtPrep] {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            let mut options = UiArchiveOptions::default();
+            let mut layouts = Vec::new();
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 900.0),
+                    )),
+                    ..egui::RawInput::default()
+                },
+                |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        let (_, rendered_layouts) =
+                            settings_mode_cards(ui, selected_mode, &mut options, false);
+                        layouts = rendered_layouts;
+                    });
+                },
+            );
+            output.drop_without_applying_deltas();
+
+            assert_only_selected_card_is_expanded(selected_mode, &layouts);
+        }
+    }
+
+    #[test]
     fn archive_options_initialize_from_loaded_settings() {
         let settings = config::ArchiveSettings {
             copy: true,
@@ -2272,33 +2295,16 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn mode_cards_render_their_own_options_without_other_card_content() {
-        assert_eq!(
-            mode_cards(),
-            [
-                (Mode::Archive, strings::GUI_MODE_ARCHIVE),
-                (Mode::Dedup, strings::GUI_MODE_DEDUP),
-                (Mode::DtPrep, strings::GUI_MODE_DTPREP),
-            ]
-        );
-
-        let archive = mode_card_content(Mode::Archive);
-        assert!(archive.options.contains(&strings::GUI_OPTION_COPY));
-        assert!(archive.options.contains(&strings::GUI_OPTION_MTIME));
-        assert!(archive.options.contains(&strings::GUI_OPTION_SIDECARS));
-        assert!(!archive.options.contains(&strings::GUI_OPTION_CONVERTER));
-
-        let dedup = mode_card_content(Mode::Dedup);
-        assert!(dedup.options.contains(&strings::GUI_OPTION_INFER_CITY));
-        assert!(dedup.options.contains(&strings::GUI_OPTION_OFFLINE));
-        assert!(!dedup.options.contains(&strings::GUI_OPTION_COPY));
-        assert!(!dedup.options.contains(&strings::GUI_OPTION_CONVERTER));
-
-        let dt_prep = mode_card_content(Mode::DtPrep);
-        assert!(dt_prep.options.contains(&strings::GUI_OPTION_DTPREP_MODE));
-        assert!(dt_prep.options.contains(&strings::GUI_OPTION_CONVERTER));
-        assert!(!dt_prep.options.contains(&strings::GUI_OPTION_COPY));
+    fn assert_only_selected_card_is_expanded(selected_mode: Mode, layouts: &[ModeCardLayout]) {
+        let expanded: Vec<_> = layouts
+            .iter()
+            .filter(|layout| layout.content_rect.is_some())
+            .map(|layout| layout.mode)
+            .collect();
+        assert_eq!(expanded, [selected_mode]);
+        for collapsed in layouts.iter().filter(|layout| layout.mode != selected_mode) {
+            assert_eq!(collapsed.content_rect, None);
+        }
     }
     fn executing_machine() -> GuiStateMachine {
         let mut machine = planned_machine(3);
@@ -2365,12 +2371,12 @@ mod tests {
     }
 
     #[test]
-    fn mode_card_header_click_switches_mode_and_keeps_cards_rendered() {
+    fn mode_card_header_click_expands_only_clicked_card() {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut options = UiArchiveOptions::default();
         let mut clicked_mode = None;
-        let mut card_rects = Vec::new();
+        let mut card_layouts = Vec::new();
         let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
         let initial_input = egui::RawInput {
             screen_rect: Some(screen_rect),
@@ -2378,19 +2384,24 @@ mod tests {
         };
         let initial_output = context.run_ui(initial_input, |context| {
             egui::CentralPanel::default().show(context, |ui| {
-                let (clicked, rects) = settings_mode_cards(ui, Mode::Archive, &mut options, false);
+                let (clicked, layouts) =
+                    settings_mode_cards(ui, Mode::Archive, &mut options, false);
                 clicked_mode = clicked;
-                card_rects = rects;
+                card_layouts = layouts;
             });
         });
         initial_output.drop_without_applying_deltas();
 
         assert_eq!(clicked_mode, None);
         assert_eq!(
-            card_rects.iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+            card_layouts
+                .iter()
+                .map(|layout| layout.mode)
+                .collect::<Vec<_>>(),
             [Mode::Archive, Mode::Dedup, Mode::DtPrep]
         );
-        let (_, dedup_header) = card_rects[1];
+        assert_only_selected_card_is_expanded(Mode::Archive, &card_layouts);
+        let dedup_header = card_layouts[1].rect;
         let click_position = egui::pos2(dedup_header.center().x, dedup_header.top() + 17.0);
         let click_input = egui::RawInput {
             screen_rect: Some(screen_rect),
@@ -2410,14 +2421,16 @@ mod tests {
             ],
             ..egui::RawInput::default()
         };
-        let click_output = context.run_ui(click_input, |context| {
+        let click_output = context.run_ui(click_input.clone(), |context| {
             egui::CentralPanel::default().show(context, |ui| {
-                let (clicked, rects) = settings_mode_cards(ui, Mode::Archive, &mut options, false);
+                let (clicked, layouts) =
+                    settings_mode_cards(ui, Mode::Archive, &mut options, false);
                 clicked_mode = clicked;
                 assert_eq!(
-                    rects.iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+                    layouts.iter().map(|layout| layout.mode).collect::<Vec<_>>(),
                     [Mode::Archive, Mode::Dedup, Mode::DtPrep]
                 );
+                assert_only_selected_card_is_expanded(Mode::Archive, &layouts);
             });
         });
         click_output.drop_without_applying_deltas();
@@ -2427,6 +2440,24 @@ mod tests {
             requested_mode(clicked_mode, Mode::Archive),
             Some(Mode::Dedup)
         );
+        let switched_mode = requested_mode(clicked_mode, Mode::Archive).unwrap();
+        let mut switched_layouts = Vec::new();
+        let switched_output = context.run_ui(click_input.clone(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                let (_, layouts) = settings_mode_cards(ui, switched_mode, &mut options, false);
+                switched_layouts = layouts;
+            });
+        });
+        switched_output.drop_without_applying_deltas();
+
+        assert_eq!(
+            switched_layouts
+                .iter()
+                .map(|layout| layout.mode)
+                .collect::<Vec<_>>(),
+            [Mode::Archive, Mode::Dedup, Mode::DtPrep]
+        );
+        assert_only_selected_card_is_expanded(Mode::Dedup, &switched_layouts);
         let mut machine = planned_machine(2);
         assert!(machine.handle(UiEvent::ModeSwitched));
         assert_eq!(machine.state(), &UiState::Idle);
