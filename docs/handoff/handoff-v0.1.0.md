@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
 日期：2026-12-10
-状态：**第 27 轮 G39 卡头名字测量与绘制同源修复完成；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
+状态：**第 28 轮 G40 层叠书签头激活置顶与邻名避让完成；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `8edd03e`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 27 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 27 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 27 轮后复跑） |
+| `cargo fmt --all -- --check` | PASS（第 28 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 28 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 28 轮后复跑） |
 | `cargo test --offline --all-features` | PASS，101 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS（第 27 轮后复跑） |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 27 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 27 轮后复跑） |
+| `cargo build --release --offline` | PASS（第 28 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 28 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 28 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -198,6 +198,12 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 |---|---|---|
 | G39 | 已实现并单元验证；真实三种选中组合 / 深浅色桌面截图待 Claude | 根因是几何测量用 Button text style 的 `layout_no_wrap` 结果，但实际绘制仍交给 Button：Button 自身的 truncate 会在内部空间不足时产出省略号，其内部布局和 padding 与外部几何测量不同源。`mode_card_header()` 不再用 Button text 渲染名字：卡头 rect 先用 `Ui::allocate_rect(rect, Sense::click())` 注册为完整点击目标，背景 / 描边由 painter 绘制；模式名通过新增 `mode_card_header_name_galley()` 用 `Painter::layout_no_wrap()` 生成 renderer-level galley，再由 `Painter::galley()` 在 `rect.left + button_padding.x`、垂直居中处左对齐绘制，因此完全绕开 Button truncate。`mode_card_header_size()` 使用同一个 galley helper 的实测宽度，总宽为 `(renderer 级名字宽 + 左右各一个 button padding) / 0.7`；可见名字右缘因此满足 `rect.left + 0.7*rect.width`，后一个卡头只能覆盖右 padding 加 30% 空白预留区。测试改为使用同一个 `layout_no_wrap` helper 断言三种选中组合下名字右缘不超过 0.7 倍卡头宽，且后头左缘不早于该预留起点；新增渲染调用路径的 galley 测试，断言三个模式名文本一致、只有一行且 `elided == false`（无省略号）。theme、文案、状态机、选中配色、点击命中顺序和唯一展开语义不变；`cargo fmt/clippy/test/release build` 与 21 项行为探针已复跑通过，无已知本轮未实现项。 |
 
+## 第 28 轮用户验收 UI 调整（G40）
+
+| # | 状态 | 修改点与验证边界 |
+|---|---|---|
+| G40 | 已实现并单元验证；真实三种选中组合 / 深浅色桌面截图待 Claude | G38/G39 恒定左到右绘制使非选中但排在后面的卡头仍压住前面选中的卡头。`mode_card_paint_order(selected_mode)` 改为未选中头先按链条顺序绘制、当前激活头最后绘制，因此选中头的填充、完整描边和轮廓压顶。`mode_card_header_rects(selected_mode)` 先算基础层叠 rect；若激活头右侧紧邻另一张卡，避让量取 `max(0, selected.right - neighbor.left) + button_padding`。邻卡名字左缘从 `neighbor.left + avoidance` 开始渲染，等于 `selected.right + button_padding`；邻卡宽度改为 `(avoidance + 名字宽 + 右 padding) / 0.7`，其右缘和后续链条按 70% 推进恰好再右移物理重叠量，右侧仍保留 30% 总宽空白加一个 padding 间隙。`ModeCardLayout` 新增实际渲染的 `name_rect`，测试在三种选中组合下断言激活头在 paint order 末位、任意名字 rect 不与绘制顺序更晚的卡头 rect 相交、邻卡避让几何和 30% 空白预留成立；既有 renderer-level galley 测试继续钉住三个名字单行且无省略号。真实重叠 hit-test 更新为激活 Archive 拥有它和 Dedup 的重叠区；层叠重叠量、选项内容框、状态机、选中配色和其余布局不变。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -305,10 +311,10 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
-- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 改为手风琴式，G34 再把三卡头更正为同行横排，G35 改为按名字 text-fit，G36 再把相邻卡头改为 30% 重叠层叠，G37 删除箭头并为重叠预留右侧空白，G38 更正为固定左到右绘制，G39 改为 renderer-level galley 测量并绕开 Button truncate；卡头贴合宽度、名字左对齐 / 单行完整显示、重叠区只压空白、真实重叠与名字区 hit-test、卡头到选项框衔接、收起 / 展开切换、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
+- G31 的共享页签已被 G32 更正为三张独立书签卡，G33 改为手风琴式，G34 再把三卡头更正为同行横排，G35 改为按名字 text-fit，G36 再把相邻卡头改为 30% 重叠层叠，G37 删除箭头并为重叠预留右侧空白，G38 更正为固定左到右绘制，G39 改为 renderer-level galley 测量并绕开 Button truncate，G40 再把激活头置顶并为右侧邻名避让；卡头贴合宽度、名字左对齐 / 单行完整显示、激活头完整轮廓、重叠区只压空白、真实重叠与名字区 hit-test、卡头到选项框衔接、收起 / 展开切换、选中高亮、唯一选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
-- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G35 text-fit 展开卡头白色文字、G39 三种选中组合下层叠边界与完整名字可见性。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果、G35 text-fit 展开卡头白色文字、G40 三种选中组合下激活头置顶、邻名避让与完整名字可见性。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
