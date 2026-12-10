@@ -1832,14 +1832,10 @@ fn mode_card_header(
     label: &'static str,
 ) -> egui::Response {
     let visuals = ui.visuals();
-    let size = mode_card_header_size(ui, selected, label);
     let fill = theme::mode_card_header_fill(visuals, selected);
-    let indicator = if selected {
-        strings::GUI_MODE_CARD_EXPANDED_INDICATOR
-    } else {
-        strings::GUI_MODE_CARD_COLLAPSED_INDICATOR
-    };
     let stroke = theme::mode_card_stroke(visuals, selected);
+    let text_color = theme::mode_card_header_text(visuals, selected);
+    let padding = ui.spacing().button_padding.x;
     let corner_radius = if selected {
         egui::CornerRadius {
             nw: 10,
@@ -1850,45 +1846,54 @@ fn mode_card_header(
     } else {
         egui::CornerRadius::same(10)
     };
-    ui.place(
-        rect,
-        egui::Button::selectable(
-            selected,
-            egui::RichText::new(format!("{indicator} {label}"))
-                .strong()
-                .color(theme::mode_card_header_text(visuals, selected)),
-        )
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(corner_radius)
-        .min_size(size),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+
+    // Allocate the whole header ourselves so its click target stays intact.
+    // Text is painted from the same renderer-level galley that sizing uses;
+    // it never goes through Button's own truncation path.
+    let response = ui.allocate_rect(rect, egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius, fill);
+    painter.rect_stroke(rect, corner_radius, stroke, egui::StrokeKind::Inside);
+    let name = mode_card_header_name_galley(ui, label, text_color);
+    let name_pos = egui::pos2(rect.left() + padding, rect.center().y - name.size().y * 0.5);
+    painter.galley(name_pos, name, text_color);
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn mode_card_header_size(ui: &egui::Ui, selected: bool, label: &'static str) -> egui::Vec2 {
-    let indicator = if selected {
-        strings::GUI_MODE_CARD_EXPANDED_INDICATOR
-    } else {
-        strings::GUI_MODE_CARD_COLLAPSED_INDICATOR
-    };
-    let text = format!("{indicator} {label}");
+fn mode_card_header_name_width(ui: &egui::Ui, label: &'static str) -> f32 {
+    mode_card_header_name_galley(ui, label, egui::Color32::WHITE)
+        .size()
+        .x
+}
+
+fn mode_card_header_name_galley(
+    ui: &egui::Ui,
+    label: &'static str,
+    color: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
     let font_id = egui::TextStyle::Button.resolve(ui.style());
-    let text_width = ui.painter().fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text, font_id, egui::Color32::WHITE)
-            .size()
-            .x
-    });
-    egui::vec2(text_width + ui.spacing().button_padding.x * 2.0, 34.0)
+    ui.painter()
+        .layout_no_wrap(label.to_string(), font_id, color)
 }
 
-fn mode_card_header_rects(ui: &egui::Ui, selected_mode: Mode) -> Vec<egui::Rect> {
+fn mode_card_header_size(ui: &egui::Ui, label: &'static str) -> egui::Vec2 {
+    let name_width = mode_card_header_name_width(ui, label);
+    // The rendered name gets an explicit gap on both sides. The remainder is
+    // the bookmark overlap reserve, so another header can only cover blank
+    // space and not the galley measured above.
+    let name_padding = ui.spacing().button_padding.x * 2.0;
+    // Include a blank reserve so overlap never covers the name.
+    let width = (name_width + name_padding) / (1.0 - MODE_CARD_HEADER_OVERLAP_FRACTION);
+    egui::vec2(width, 34.0)
+}
+
+fn mode_card_header_rects(ui: &egui::Ui) -> Vec<egui::Rect> {
     let top_left = ui.cursor().left_top();
     let mut left = top_left.x;
     let mut rects = Vec::with_capacity(mode_cards().len());
-    for (mode, label) in mode_cards() {
-        let size = mode_card_header_size(ui, selected_mode == mode, label);
+    for (_, label) in mode_cards() {
+        let size = mode_card_header_size(ui, label);
         let rect = egui::Rect::from_min_size(egui::pos2(left, top_left.y), size);
         rects.push(rect);
         left = rect.left() + rect.width() * (1.0 - MODE_CARD_HEADER_OVERLAP_FRACTION);
@@ -1896,17 +1901,10 @@ fn mode_card_header_rects(ui: &egui::Ui, selected_mode: Mode) -> Vec<egui::Rect>
     rects
 }
 
-fn mode_card_paint_order(selected_mode: Mode) -> Vec<usize> {
-    let mut paint_order: Vec<_> = (0..mode_cards().len())
-        .filter(|index| mode_cards()[*index].0 != selected_mode)
-        .collect();
-    paint_order.push(
-        mode_cards()
-            .iter()
-            .position(|(mode, _)| *mode == selected_mode)
-            .expect("selected mode card must be rendered"),
-    );
-    paint_order
+fn mode_card_paint_order() -> Vec<usize> {
+    // Always paint the bookmark chain left to right. A later header may only
+    // cover the preceding header's reserved blank area, never its name.
+    (0..mode_cards().len()).collect()
 }
 
 fn settings_mode_cards(
@@ -1917,7 +1915,7 @@ fn settings_mode_cards(
 ) -> (Option<Mode>, Vec<ModeCardLayout>) {
     let mut clicked_mode = None;
     let mut card_layouts = Vec::new();
-    let header_rects = mode_card_header_rects(ui, selected_mode);
+    let header_rects = mode_card_header_rects(ui);
     let header_row = header_rects
         .iter()
         .copied()
@@ -1933,7 +1931,7 @@ fn settings_mode_cards(
             content_rect: None,
         });
     }
-    for index in mode_card_paint_order(selected_mode) {
+    for index in mode_card_paint_order() {
         let (mode, label) = mode_cards()[index];
         let selected = selected_mode == mode;
         let response = mode_card_header(ui, header_rects[index], selected, label);
@@ -2182,12 +2180,19 @@ mod tests {
     }
 
     #[test]
+    fn mode_card_labels_have_no_expand_or_collapse_indicators() {
+        assert!(mode_cards()
+            .iter()
+            .all(|(_, label)| !label.contains(['\u{25B8}', '\u{25BE}'])));
+    }
+
+    #[test]
     fn mode_card_headers_share_one_row_above_full_width_options() {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut options = UiArchiveOptions::default();
         let mut layouts = Vec::new();
-        let mut expected_widths = Vec::new();
+        let mut expected_metrics = Vec::new();
         let output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2200,11 +2205,14 @@ mod tests {
                 egui::CentralPanel::default().show(context, |ui| {
                     let (_, rendered_layouts) =
                         settings_mode_cards(ui, Mode::Dedup, &mut options, false);
-                    expected_widths = rendered_layouts
+                    expected_metrics = rendered_layouts
                         .iter()
                         .zip(mode_cards())
-                        .map(|(_, (mode, label))| {
-                            mode_card_header_size(ui, Mode::Dedup == mode, label).x
+                        .map(|(_, (_, label))| {
+                            (
+                                mode_card_header_name_width(ui, label),
+                                ui.spacing().button_padding.x * 2.0,
+                            )
                         })
                         .collect();
                     layouts = rendered_layouts;
@@ -2216,7 +2224,10 @@ mod tests {
         assert_eq!(layouts.len(), 3);
         for (index, (layout, (mode, _))) in layouts.iter().zip(mode_cards()).enumerate() {
             assert_eq!(layout.mode, mode);
-            assert!((layout.rect.width() - expected_widths[index]).abs() < 0.01);
+            let (name_width, name_padding) = expected_metrics[index];
+            let expected_width =
+                (name_width + name_padding) / (1.0 - MODE_CARD_HEADER_OVERLAP_FRACTION);
+            assert!((layout.rect.width() - expected_width).abs() < 0.01);
             assert!(layout.rect.width() < 800.0 / 3.0);
         }
         let widths: Vec<_> = layouts.iter().map(|layout| layout.rect.width()).collect();
@@ -2224,6 +2235,15 @@ mod tests {
         assert_ne!(widths[0], widths[1]);
         assert_ne!(widths[1], widths[2]);
         assert_ne!(widths[0], widths[2]);
+        for (layout, (name_width, name_padding)) in layouts.iter().zip(expected_metrics) {
+            let name_left = layout.rect.left() + name_padding * 0.5;
+            assert!(name_left > layout.rect.left());
+            assert!(name_left < layout.rect.left() + 16.0);
+            let blank_reserve = layout.rect.right() - name_left - name_width;
+            let minimum_reserve = layout.rect.width() * MODE_CARD_HEADER_OVERLAP_FRACTION;
+            let right_padding = name_padding * 0.5;
+            assert!((blank_reserve - minimum_reserve - right_padding).abs() < 0.1);
+        }
         for pair in layouts.windows(2) {
             let (left, right) = (&pair[0], &pair[1]);
             assert_eq!(left.rect.top(), right.rect.top());
@@ -2246,14 +2266,94 @@ mod tests {
     }
 
     #[test]
-    fn selected_mode_card_paints_last_even_when_first() {
-        assert_eq!(
-            mode_card_paint_order(Mode::Archive),
-            [1, 2, 0],
-            "later cards paint first so the selected first card can overlap them"
+    fn mode_card_name_render_galleys_are_single_line_without_ellipsis() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut galleys = Vec::new();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    galleys = mode_cards()
+                        .into_iter()
+                        .map(|(_, label)| {
+                            (
+                                label,
+                                mode_card_header_name_galley(ui, label, egui::Color32::WHITE),
+                            )
+                        })
+                        .collect();
+                });
+            },
         );
-        assert_eq!(mode_card_paint_order(Mode::Dedup), [0, 2, 1]);
-        assert_eq!(mode_card_paint_order(Mode::DtPrep), [0, 1, 2]);
+        output.drop_without_applying_deltas();
+
+        for (label, galley) in galleys {
+            assert_eq!(galley.job.text, label);
+            assert_eq!(galley.rows.len(), 1);
+            assert!(!galley.elided);
+        }
+    }
+
+    #[test]
+    fn mode_cards_paint_left_to_right_regardless_of_selection() {
+        assert_eq!(mode_card_paint_order(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn overlapping_headers_keep_every_mode_name_visible_for_every_selection() {
+        for selected_mode in [Mode::Archive, Mode::Dedup, Mode::DtPrep] {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            let mut options = UiArchiveOptions::default();
+            let mut layouts = Vec::new();
+            let mut metrics = Vec::new();
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 900.0),
+                    )),
+                    ..egui::RawInput::default()
+                },
+                |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        let (_, rendered_layouts) =
+                            settings_mode_cards(ui, selected_mode, &mut options, false);
+                        metrics = rendered_layouts
+                            .iter()
+                            .zip(mode_cards())
+                            .map(|(_, (_, label))| {
+                                (
+                                    mode_card_header_name_width(ui, label),
+                                    ui.spacing().button_padding.x * 2.0,
+                                )
+                            })
+                            .collect();
+                        layouts = rendered_layouts;
+                    });
+                },
+            );
+            output.drop_without_applying_deltas();
+
+            for (index, pair) in layouts.windows(2).enumerate() {
+                let (left, right) = (&pair[0], &pair[1]);
+                let (name_width, name_padding) = metrics[index];
+                let left_name_right = left.rect.left() + name_padding * 0.5 + name_width;
+                let reserved_start = left.rect.left()
+                    + left.rect.width() * (1.0 - MODE_CARD_HEADER_OVERLAP_FRACTION);
+
+                assert!(reserved_start + 0.1 >= left_name_right);
+                assert!(right.rect.left() + 0.1 >= reserved_start);
+                assert!(right.rect.left() + 0.1 >= left_name_right);
+            }
+        }
     }
 
     #[test]
@@ -2558,19 +2658,29 @@ mod tests {
         let archive_header = card_layouts[0].rect;
         let dedup_header = card_layouts[1].rect;
         let dt_prep_left = card_layouts[2].rect.left();
-        let selected_top_position =
+        let first_overlap_position =
             egui::pos2((archive_header.right() + dedup_header.left()) / 2.0, 25.0);
-        let hidden_dedup_position = egui::pos2((dedup_header.right() + dt_prep_left) / 2.0, 25.0);
+        let second_overlap_position = egui::pos2((dedup_header.right() + dt_prep_left) / 2.0, 25.0);
         let visible_dedup_position = egui::pos2(dedup_header.center().x, 25.0);
 
+        // The chain paints left to right, so a shared overlap belongs to the
+        // later card even when an earlier card is selected.
         assert_eq!(
-            clicked_at(selected_top_position, Mode::Archive).0,
-            Some(Mode::Archive)
+            clicked_at(first_overlap_position, Mode::Archive).0,
+            Some(Mode::Dedup)
         );
         assert_eq!(
-            clicked_at(hidden_dedup_position, Mode::Archive).0,
+            clicked_at(second_overlap_position, Mode::Archive).0,
             Some(Mode::DtPrep)
         );
+        for layout in &card_layouts {
+            let visible_name_position = egui::pos2(layout.rect.center().x, 25.0);
+            assert_eq!(
+                clicked_at(visible_name_position, Mode::Archive).0,
+                Some(layout.mode),
+                "each card's visible name area must hit its own header"
+            );
+        }
         let (clicked_mode, _) = clicked_at(visible_dedup_position, Mode::Archive);
         assert_eq!(clicked_mode, Some(Mode::Dedup));
 
