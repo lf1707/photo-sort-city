@@ -38,7 +38,7 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             platform: macos-x86_64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
           - os: windows-latest
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install GUI build dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -96,7 +96,7 @@ jobs:
 
   checksums:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
@@ -120,7 +120,7 @@ jobs:
     # Only an immutable tag push publishes. Rehearsals stop at artifacts.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     name: GitHub Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
