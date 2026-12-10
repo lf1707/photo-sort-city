@@ -1832,10 +1832,16 @@ fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> e
     } else {
         strings::GUI_MODE_CARD_COLLAPSED_INDICATOR
     };
-    let stroke = if selected {
-        egui::Stroke::NONE
+    let stroke = theme::mode_card_stroke(visuals, selected);
+    let corner_radius = if selected {
+        egui::CornerRadius {
+            nw: 10,
+            ne: 10,
+            sw: 0,
+            se: 0,
+        }
     } else {
-        theme::mode_card_stroke(visuals, false)
+        egui::CornerRadius::same(10)
     };
     ui.add(
         egui::Button::selectable(
@@ -1846,61 +1852,10 @@ fn mode_card_header(ui: &mut egui::Ui, selected: bool, label: &'static str) -> e
         )
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(egui::CornerRadius {
-            nw: 9,
-            ne: 9,
-            sw: 0,
-            se: 0,
-        })
+        .corner_radius(corner_radius)
         .min_size(egui::vec2(ui.available_width(), 34.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn mode_card<R>(
-    ui: &mut egui::Ui,
-    selected_mode: Mode,
-    mode: Mode,
-    label: &'static str,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> (bool, ModeCardLayout) {
-    let selected = selected_mode == mode;
-    let visuals = ui.visuals();
-    let card_fill = theme::mode_card_fill(visuals);
-    let card_stroke = theme::mode_card_stroke(visuals, selected);
-    let content_fill = theme::mode_card_fill(visuals);
-    let mut header_clicked = false;
-    let mut content_rect = None;
-    let response = egui::Frame::new()
-        .fill(card_fill)
-        .stroke(card_stroke)
-        .corner_radius(egui::CornerRadius::same(10))
-        .outer_margin(0.0)
-        .inner_margin(0.0)
-        .show(ui, |ui| {
-            ui.style_mut().spacing.item_spacing.x = 0.0;
-            ui.style_mut().spacing.item_spacing.y = 0.0;
-            header_clicked = mode_card_header(ui, selected, label).clicked();
-            if selected {
-                content_rect = Some(
-                    egui::Frame::new()
-                        .fill(content_fill)
-                        .inner_margin(10.0)
-                        .show(ui, add_contents)
-                        .response
-                        .rect,
-                );
-            }
-        })
-        .response;
-    (
-        header_clicked,
-        ModeCardLayout {
-            mode,
-            rect: response.rect,
-            content_rect,
-        },
-    )
 }
 
 fn settings_mode_cards(
@@ -1911,18 +1866,48 @@ fn settings_mode_cards(
 ) -> (Option<Mode>, Vec<ModeCardLayout>) {
     let mut clicked_mode = None;
     let mut card_layouts = Vec::new();
-    for (mode, label) in mode_cards() {
-        let (clicked, layout) = mode_card(ui, selected_mode, mode, label, |ui| match mode {
-            Mode::Archive => archive_options(ui, options, archive_copy_forced),
-            Mode::Dedup => dedup_options(ui, options),
-            Mode::DtPrep => dt_prep_options(ui, options),
-        });
-        card_layouts.push(layout);
-        if clicked {
-            clicked_mode = Some(mode);
+
+    ui.style_mut().spacing.item_spacing.y = 0.0;
+    ui.columns(3, |columns| {
+        for (index, (mode, label)) in mode_cards().into_iter().enumerate() {
+            let selected = selected_mode == mode;
+            let response = mode_card_header(&mut columns[index], selected, label);
+            card_layouts.push(ModeCardLayout {
+                mode,
+                rect: response.rect,
+                content_rect: None,
+            });
+            if response.clicked() {
+                clicked_mode = Some(mode);
+            }
         }
-        ui.add_space(10.0);
-    }
+    });
+
+    let content_rect = egui::Frame::new()
+        .fill(theme::mode_card_fill(ui.visuals()))
+        .stroke(theme::mode_card_stroke(ui.visuals(), true))
+        .corner_radius(egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 10,
+            se: 10,
+        })
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            match selected_mode {
+                Mode::Archive => archive_options(ui, options, archive_copy_forced),
+                Mode::Dedup => dedup_options(ui, options),
+                Mode::DtPrep => dt_prep_options(ui, options),
+            }
+        })
+        .response
+        .rect;
+    let selected_layout = card_layouts
+        .iter_mut()
+        .find(|layout| layout.mode == selected_mode)
+        .expect("selected mode card must be rendered");
+    selected_layout.content_rect = Some(content_rect);
     (clicked_mode, card_layouts)
 }
 
@@ -2135,6 +2120,49 @@ mod tests {
 
             assert_only_selected_card_is_expanded(selected_mode, &layouts);
         }
+    }
+
+    #[test]
+    fn mode_card_headers_share_one_row_above_full_width_options() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut options = UiArchiveOptions::default();
+        let mut layouts = Vec::new();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    let (_, rendered_layouts) =
+                        settings_mode_cards(ui, Mode::Dedup, &mut options, false);
+                    layouts = rendered_layouts;
+                });
+            },
+        );
+        output.drop_without_applying_deltas();
+
+        assert_eq!(layouts.len(), 3);
+        for pair in layouts.windows(2) {
+            let (left, right) = (&pair[0], &pair[1]);
+            assert_eq!(left.rect.top(), right.rect.top());
+            assert_eq!(left.rect.height(), right.rect.height());
+            assert!(left.rect.right() <= right.rect.left());
+        }
+        assert_only_selected_card_is_expanded(Mode::Dedup, &layouts);
+        let header_row = layouts
+            .iter()
+            .map(|layout| layout.rect)
+            .reduce(|all, rect| all.union(rect))
+            .expect("three mode cards must be rendered");
+        let content = layouts[1].content_rect.expect("selected options");
+        assert!(content.top() >= header_row.bottom());
+        assert!(content.left() <= header_row.left());
+        assert!(content.right() >= header_row.right());
     }
 
     #[test]
