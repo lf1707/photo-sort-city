@@ -1,7 +1,7 @@
 # handoff — photo-sort-city v0.1.0
 
-日期：2026-12-09
-状态：**第 19 轮 G31 设置页签与选项连成经典标签页控件完成，本机验收全绿；改动保留在 dev 工作区待 Claude 提交**
+日期：2026-12-10
+状态：**第 20 轮 G32 书签式设置卡片完成，G31 的共享页签理解已更正；本机验收全绿，改动保留在 dev 工作区待 Claude 提交**
 基线：`dev` HEAD `d13fc12`
 
 ## 已实现并验证
@@ -10,14 +10,14 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cargo fmt --all -- --check` | PASS（第 19 轮后复跑） |
-| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 19 轮后复跑） |
-| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 19 轮后复跑） |
+| `cargo fmt --all -- --check` | PASS（第 20 轮后复跑） |
+| `cargo clippy --offline --all-targets --all-features -- -D warnings` | PASS（第 20 轮后复跑） |
+| `cargo clippy --offline --all-targets --no-default-features -- -D warnings` | PASS（第 20 轮后复跑） |
 | `cargo test --offline --all-features` | PASS，96 tests / 0 failed / 0 ignored |
 | `cargo test --offline --no-default-features` | PASS，68 tests / 0 failed / 0 ignored |
-| `cargo build --release --offline` | PASS |
-| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 19 轮后复跑），21 passed / 0 failed |
-| `git diff --check` | PASS（第 19 轮后复跑） |
+| `cargo build --release --offline` | PASS（第 20 轮后复跑） |
+| `HOME=$(mktemp -d) scripts/review/behavior_probe.sh target/release/photo_sort_city` | PASS（第 20 轮后复跑），21 passed / 0 failed |
+| `git diff --check` | PASS（第 20 轮后复跑） |
 
 `meta.rs` 的解析逻辑本轮未改动；真实归档库和在线对拍脚本需要 Claude 复跑，Codex 未触碰任何真实照片库。
 
@@ -150,6 +150,12 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 |---|---|---|
 | G31 | 已实现并单元验证；真实布局 / 页签点击 / 深浅色截图待 Claude | 「设置」标题移到标签页控件上方；tab 头和当前模式选项改由 `settings_tabbed_frame()` 渲染成同一个经典 tab 控件。外层 frame 用 `theme::frame_stroke()` 画连续一圈边框，tab 头内部水平 / 垂直间距和 tab 头到选项区间距清零；选中 tab 底色与选项区同为 `window_fill`（浅色白色卡片、深色卡片色），选中 tab 自身描边为空，因此底边与内容顶边连成一体。未选中 tab 保留 `theme::frame_stroke()` 下边界线（左右是普通页签分隔线），选项内容仍按模式切换。状态机、重复点击过滤、工作区 / 计划框和切换清空逻辑未改。新增 `selected_settings_tab_matches_tabbed_content_fill_and_has_no_bottom_edge` 覆盖两种主题的选中 / 未选中底色和描边；`theme::tab_text()` 的选中态从白色主按钮文字改为主题标题文字，避免白字落在浅色卡片上。 |
 
+## 第 20 轮用户验收 UI 更正（G32）
+
+| # | 状态 | 说明与验证边界 |
+|---|---|---|
+| G32 | 已实现并单元验证；真实三卡布局 / 卡头点击 / 深浅色截图待 Claude | 用户澄清「标签页」应为书签式卡片；删除 `settings_tabbed_frame()`、共享页签栏和共享页签渲染测试。`settings_mode_cards()` 现在一次渲染三张独立 Frame 卡：归档 / 去重清理 / ProRAW 预处理竖向排列，卡与卡之间显式保留 10px 间距。每张卡在同一个带边框 Frame 内先渲染可点击卡头，再渲染该模式专属选项，不再隐藏另外两张卡的内容。卡头点击返回模式，仍经 `requested_mode()` 过滤重复点击，并沿用现有 `ModeSwitched` 状态机清空计划；工作区形态仍由当前 `Mode` 控制。新增 `theme::mode_card_*` 派色函数：选中卡头用当前主题主按钮蓝底 + 白字、卡边框 2px 蓝主色描边；未选中卡头用主题标题文字 + faint 底色、普通主题描边；卡体用 window_fill，浅 / 深色分别派色。测试覆盖三张卡同时渲染、各卡选项归属、真实 egui 卡头点击进入 Dedup 且状态机清空、以及两种主题的选中 / 未选中卡头和边框配色。 |
+
 ## 第 8 轮 G15 处理状态
 
 | # | 状态 | 修改点与验证边界 |
@@ -253,14 +259,14 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 风险
 
-- GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 页签。
+- GUI 和 egui 0.38 的事件路径改动较大，编译 / 单元测试通过不等于桌面交互全部符合预期；Claude 需重点验收拖拽、确认、取消、G7 宽窄布局、G8 选项持久化、设置保存和 ProRAW 卡片。
 - G24–G26 的状态机 / 渲染谓词和关闭布尔已覆盖；egui 真实窗口的 ×、点击外部关闭、空输入消息显示以及扫描失败不出窗仍需 Claude 桌面复验。
 - G27 的禁用按钮 hover、目录自动恢复和 G28 的新顺序、页签移动、工作区形态切换、计划占位、窗口高度下的可见性需 Claude 桌面复验。
 - G29 的底部横排 tab 均分效果、与分组框内边距对齐、当前模式选项和 tab 栏间距需 Claude 桌面复验。
-- G31 的整圈 tab 外框、页签分隔线、选中 tab 与内容顶部的无缝衔接，以及浅 / 深色下卡片色和边框对比度需 Claude 桌面截图复验。
+- G31 的共享页签已被 G32 按用户澄清更正为三张独立书签卡；三卡纵向间距、卡头点击、选中高亮、选项归属和浅 / 深色下卡片色对比度仍需 Claude 桌面截图复验。
 - G9–G14 与 G16–G19 是视觉 / 交互改动；Claude 需截图验收系统深浅两态、tab 选中态和真实点击、当前页签专属选项、归档小时数同行可用性、目录布局、两列选项、按钮位置、分组边框、About 四段、内嵌赞助码入口 / 放大 / 关闭与竖图限制，以及 16px 图标可辨识度。
 - G22 的顶栏 logo / 程序名 / 按钮顺序、About logo 头部间距和对齐、28×32 缩放视觉效果，以及深浅两态清晰度需 Claude 桌面截图验收。
-- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和 G31 后选中页签的主题文字。
+- G23 的两处程序名和版本号已用主题函数显式配色；真实浅色 / 深色窗口截图仍需 Claude 复验，特别是标题字号下的实际视觉效果和 G32 后选中卡片头的白色文字。
 - egui 的系统 theme 事件在本沙盒无法触发；`ThemePreference::System` 和两套 visuals 已通过单元测试，但系统昼夜实时切换、macOS 窗口装饰联动和浅色对比度仍需 Claude 桌面复验。
 - `image` 依赖仍用于内存解码内嵌赞助码 PNG、嵌入窗口 icon 和 GUI logo；赞助码体积约 750KB，本机 release 二进制约 11.7 MB。若码图内容本身不可扫码，程序仍会显示图片，这类内容问题需要用户提供新图。logo 加载失败会隐藏窗口内图片，但 viewport / Dock icon 仍沿原有容错路径。
 - 地理编码连接测试会发真实请求；失败结果只能区分 Ok / MissingKey / Failed，不暴露 provider 的原始业务错误。
@@ -269,7 +275,7 @@ Windows 的真机行为没有在本机验证；这次改动在代码层面的保
 
 ## 回滚点
 
-- 第 3 至 19 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
+- 第 3 至 20 轮改动尚未提交；当前 dev 基线为 `d13fc12`。
 - 未移动 tag、未发布 Release；拒绝时丢弃工作区改动即可回到已提交基线。
 
 ## 提交 / CI（由 Claude 补）
